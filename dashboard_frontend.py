@@ -39,22 +39,6 @@ from dashboard_backend import (
 APP_DIR = os.path.dirname(__file__)
 HISTORY_DB = os.environ.get("KTT_HISTORY_DB", os.path.join(APP_DIR, "dashboard_upload_history.sqlite"))
 
-
-def get_dashboard_password():
-    env_password = os.environ.get("KTT_DASHBOARD_PASSWORD")
-    if env_password:
-        return env_password
-    try:
-        secret_password = st.secrets.get("KTT_DASHBOARD_PASSWORD")
-        if secret_password:
-            return str(secret_password)
-    except Exception:
-        pass
-    return "ktt-dashboard"
-
-
-DEFAULT_PASSWORD = get_dashboard_password()
-
 KAT_COLOR = {
     "MVP": "#1f618d",
     "LVP": "#7d3c98",
@@ -80,6 +64,15 @@ AX = dict(
     zeroline=False,
     tickfont=dict(size=13, color="#34495E"),
     title_font=dict(size=14, color="#1B2631"),
+)
+
+LEGEND_STYLE = dict(
+    orientation="h",
+    y=1.12,
+    font=dict(size=12, color="#1B2631"),
+    bgcolor="rgba(255,255,255,0.94)",
+    bordercolor="#D6DBDF",
+    borderwidth=1,
 )
 
 
@@ -121,7 +114,7 @@ def save_upload_history(file_name, file_bytes, df_all, df_fin, df_scope):
     init_history_db()
     metrics = compute_metrics(df_fin, df_scope)
     file_hash = hashlib.sha256(file_bytes).hexdigest()
-    uploaded_by = st.session_state.get("user_name", "viewer")
+    uploaded_by = "internal_user"
     with sqlite3.connect(HISTORY_DB) as conn:
         conn.execute(
             """
@@ -162,35 +155,6 @@ def load_upload_history(limit=30):
     """
     with sqlite3.connect(HISTORY_DB) as conn:
         return __import__("pandas").read_sql_query(query, conn, params=(limit,))
-
-
-def require_login():
-    if st.session_state.get("authenticated"):
-        return
-
-    left, center, right = st.columns([1, 1.25, 1])
-    with center:
-        st.markdown("<div style='margin-top:70px'></div>", unsafe_allow_html=True)
-        st.markdown(
-            """
-            <div class='hero'>
-                <h1>Dashboard Access</h1>
-                <p>Masuk terlebih dahulu agar dashboard dan riwayat upload hanya digunakan oleh pihak internal.</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        user_name = st.text_input("Nama pengguna", value="Finance Team")
-        password = st.text_input("Password dashboard", type="password")
-        st.caption("Default demo password: ktt-dashboard. Untuk kantor, set KTT_DASHBOARD_PASSWORD di Streamlit Secrets.")
-        if st.button("Masuk", use_container_width=True):
-            if password == DEFAULT_PASSWORD:
-                st.session_state["authenticated"] = True
-                st.session_state["user_name"] = user_name.strip() or "viewer"
-                st.rerun()
-            else:
-                st.error("Password belum sesuai.")
-    st.stop()
 
 
 def inject_css():
@@ -307,6 +271,8 @@ def inject_css():
         div[data-testid="stMetricValue"]{font-size:28px!important;font-weight:900!important;color:#1B2631!important;}
         div[data-testid="stMetricDelta"]{font-size:14px!important;font-weight:700!important;}
         .footer-note{text-align:center;padding:22px 0 8px;border-top:1px solid #E5E8EC;margin-top:24px;color:#7B8A8B;font-size:13px;}
+        .js-plotly-plot .plotly .legend text{fill:#1B2631!important;}
+        .js-plotly-plot .plotly .legendtitletext{fill:#1B2631!important;}
         </style>
         """,
         unsafe_allow_html=True,
@@ -387,14 +353,6 @@ def render_sidebar():
             unsafe_allow_html=True,
         )
         st.markdown("<hr style='margin:12px 0'>", unsafe_allow_html=True)
-        st.markdown(
-            f"<div style='font-size:12px;color:#D6EAF8;margin-bottom:8px'>Login sebagai: <b>{st.session_state.get('user_name', 'viewer')}</b></div>",
-            unsafe_allow_html=True,
-        )
-        if st.button("Logout", use_container_width=True):
-            st.session_state.clear()
-            st.rerun()
-
         has_data = "df_all" in st.session_state
         if has_data:
             st.markdown(
@@ -772,7 +730,7 @@ def render_tab_finance(df, metrics):
     group_chart.add_bar(x=category_summary["Kategori"], y=category_summary["Budget"] / IDR_M, name="Budget", marker_color="#AED6F1")
     group_chart.add_bar(x=category_summary["Kategori"], y=category_summary["Actual"] / IDR_M, name="Actual", marker_color="#1A5276")
     group_chart.add_bar(x=category_summary["Kategori"], y=category_summary["Sales"] / IDR_M, name="Harga Jual", marker_color="#A9DFBF")
-    group_chart.update_layout(**LAYOUT_BASE, barmode="group", height=380, yaxis=dict(**AX, title="Juta Rupiah"), legend=dict(orientation="h", y=1.12), margin=dict(t=40, b=20, l=10, r=10))
+    group_chart.update_layout(**LAYOUT_BASE, barmode="group", height=380, yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
     st.plotly_chart(group_chart, use_container_width=True)
 
     section_title("Margin per Item", "teal")
@@ -927,7 +885,7 @@ def render_tab_management(file_name, df, df_all, df_scope, metrics):
         fig_compare.add_bar(x=chart_df["Project"], y=chart_df["Margin"] / IDR_M, name="Margin", marker_color="#1A7A4A")
         fig_compare.add_bar(x=chart_df["Project"], y=chart_df["Unplanned Cost"] / IDR_M, name="Unplanned Cost", marker_color="#E67E22")
         fig_compare.add_bar(x=chart_df["Project"], y=chart_df["STOP Actual"] / IDR_M, name="STOP Actual", marker_color="#A93226")
-        fig_compare.update_layout(**LAYOUT_BASE, barmode="group", height=360, yaxis=dict(**AX, title="Juta Rupiah"), legend=dict(orientation="h", y=1.12), margin=dict(t=40, b=20, l=10, r=10))
+        fig_compare.update_layout(**LAYOUT_BASE, barmode="group", height=360, yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
         st.plotly_chart(fig_compare, use_container_width=True)
 
         display_df = profile_df.copy()
@@ -1010,7 +968,7 @@ def render_tab_comparison(file_name, df, df_scope):
         barmode="group",
         height=410,
         yaxis=dict(**AX, title="Juta Rupiah"),
-        legend=dict(orientation="h", y=1.12),
+        legend=LEGEND_STYLE,
         margin=dict(t=45, b=25, l=10, r=10),
     )
     st.plotly_chart(fig, use_container_width=True)
@@ -1189,7 +1147,7 @@ def render_tab_insight(file_name, df, df_all, metrics):
             fig_stop = go.Figure()
             fig_stop.add_bar(x=stop_show["Label"], y=stop_show["Ext_BP"] / IDR_M, name="Budget", marker_color="#AED6F1")
             fig_stop.add_bar(x=stop_show["Label"], y=stop_show["Ext_Actual"] / IDR_M, name="Actual", marker_color="#E74C3C")
-            fig_stop.update_layout(**LAYOUT_BASE, barmode="group", height=340, yaxis=dict(**AX, title="Juta Rupiah"), xaxis={**AX, "tickangle": -20}, legend=dict(orientation="h", y=1.12), margin=dict(t=40, b=30, l=10, r=10))
+            fig_stop.update_layout(**LAYOUT_BASE, barmode="group", height=340, yaxis=dict(**AX, title="Juta Rupiah"), xaxis={**AX, "tickangle": -20}, legend=LEGEND_STYLE, margin=dict(t=40, b=30, l=10, r=10))
             st.plotly_chart(fig_stop, use_container_width=True)
 
 
@@ -1198,7 +1156,7 @@ def render_tab_material_vs_jasa(df):
     section_title("Perbandingan Material vs Jasa", "teal")
     st.markdown(
         alert_box(
-            "Material biasanya terkait pembelian fisik seperti panel, kabel, dan komponen. Jasa biasanya terkait instalasi, commissioning, tenaga kerja, atau support lapangan.",
+            "Material biasanya terkait pembelian fisik seperti panel, kabel, dan komponen. Jasa biasanya terkait instalasi, commissioning, tenaga kerja, atau support lapangan. Di bawah ini ditunjukkan juga apakah masing-masing jenis masih surplus dari budget atau sudah defisit dari budget.",
             "info",
         ),
         unsafe_allow_html=True,
@@ -1207,6 +1165,20 @@ def render_tab_material_vs_jasa(df):
     for _, row in type_summary.iterrows():
         bg = "#EBF5FB" if row["Jenis"] == "Material" else "#FEF9E7"
         bd = "#D6EAF8" if row["Jenis"] == "Material" else "#FDEBD0"
+        variance = row["Budget_Gap"]
+        if variance > 0:
+            variance_status = "Surplus dari Budget"
+            variance_color = "#1A7A4A"
+            variance_note = "Actual masih di bawah budget."
+        elif variance < 0:
+            variance_status = "Defisit dari Budget"
+            variance_color = "#A93226"
+            variance_note = "Actual sudah melebihi budget."
+        else:
+            variance_status = "On Budget"
+            variance_color = "#1A5276"
+            variance_note = "Actual sama dengan budget."
+
         st.markdown(
             f"""
             <div style='background:{bg};border:1px solid {bd};border-radius:14px;padding:18px 20px;margin-bottom:12px'>
@@ -1214,11 +1186,16 @@ def render_tab_material_vs_jasa(df):
                     <div style='font-size:20px;font-weight:900;color:#2C3E50'>{row["Jenis"]}</div>
                     <div style='font-size:13px;color:#7F8C8D;font-weight:700'>{int(row["Items"])} item</div>
                 </div>
+                <div style='margin-bottom:14px;padding:10px 12px;border-radius:10px;background:#FFFFFF;border-left:5px solid {variance_color}'>
+                    <div style='font-size:12px;font-weight:900;color:{variance_color};text-transform:uppercase;letter-spacing:.4px'>{variance_status}</div>
+                    <div style='font-size:20px;font-weight:900;color:{variance_color};margin-top:4px'>{format_idr(abs(variance))}</div>
+                    <div style='font-size:12px;color:#5D6D7E;margin-top:4px'>Perhitungan: {format_idr(row["Budget"])} - {format_idr(row["Actual"])} = {"-" if variance < 0 else ""}{format_idr(abs(variance))} | {variance_note}</div>
+                </div>
                 <div style='display:grid;grid-template-columns:repeat(5,1fr);gap:14px'>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Budget</div><div style='font-size:17px;font-weight:900;color:#1C2833'>{format_idr(row["Budget"])}</div></div>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Actual</div><div style='font-size:17px;font-weight:900;color:{"#A93226" if row["Utilization"] > 100 else "#1A7A4A"}'>{format_idr(row["Actual"])}</div></div>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Harga Jual</div><div style='font-size:17px;font-weight:900;color:#1C2833'>{format_idr(row["Sales"])}</div></div>
-                    <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Selisih Budget</div><div style='font-size:17px;font-weight:900;color:{"#27AE60" if row["Budget_Gap"] >= 0 else "#E74C3C"}'>{format_idr(row["Budget_Gap"])}</div></div>
+                    <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Selisih Budget</div><div style='font-size:17px;font-weight:900;color:{variance_color}'>{format_idr(abs(variance))}</div><div style='font-size:11px;color:{variance_color}'>{variance_status}</div></div>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Margin</div><div style='font-size:17px;font-weight:900;color:{"#27AE60" if row["Margin_Pct"] >= 0 else "#E74C3C"}'>{row["Margin_Pct"]:.1f}%</div></div>
                 </div>
             </div>
@@ -1228,6 +1205,7 @@ def render_tab_material_vs_jasa(df):
 
     left, right = st.columns(2)
     with left:
+        section_title("Budget vs Actual vs Harga Jual", "blue")
         fig_bar = go.Figure()
         for name, column, color in [
             ("Budget", "Budget", "#AED6F1"),
@@ -1235,16 +1213,47 @@ def render_tab_material_vs_jasa(df):
             ("Harga Jual", "Sales", "#A9DFBF"),
         ]:
             fig_bar.add_bar(x=type_summary["Jenis"], y=type_summary[column] / IDR_M, name=name, marker_color=color)
-        fig_bar.update_layout(**LAYOUT_BASE, barmode="group", height=360, yaxis=dict(**AX, title="Juta Rupiah"), legend=dict(orientation="h", y=1.12), margin=dict(t=40, b=20, l=10, r=10))
+        fig_bar.update_layout(**LAYOUT_BASE, barmode="group", height=360, yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
         st.plotly_chart(fig_bar, use_container_width=True)
     with right:
+        section_title("Margin % dan Utilization %", "orange")
         fig_mix = make_subplots(specs=[[{"secondary_y": True}]])
         fig_mix.add_bar(x=type_summary["Jenis"], y=type_summary["Margin_Pct"], name="Margin %", marker_color=["#1A5276", "#B7540A"][: len(type_summary)])
         fig_mix.add_scatter(x=type_summary["Jenis"], y=type_summary["Utilization"], name="Utilization %", mode="markers+text", marker=dict(size=16, color="#E67E22"), text=type_summary["Utilization"].apply(lambda x: f"{x:.1f}%"), textposition="top center", secondary_y=True)
-        fig_mix.update_layout(**LAYOUT_BASE, height=360, legend=dict(orientation="h", y=1.12), margin=dict(t=40, b=20, l=10, r=10))
+        fig_mix.update_layout(**LAYOUT_BASE, height=360, legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
         fig_mix.update_yaxes(title_text="Margin %", secondary_y=False)
         fig_mix.update_yaxes(title_text="Utilization %", secondary_y=True)
         st.plotly_chart(fig_mix, use_container_width=True)
+
+    section_title("Surplus / Defisit Budget per Jenis", "purple")
+    st.markdown(
+        alert_box(
+            "Rumus yang dipakai: Selisih Budget = Budget - Actual. Nilai positif berarti surplus dari budget, sedangkan nilai negatif berarti defisit dari budget.",
+            "info",
+        ),
+        unsafe_allow_html=True,
+    )
+    variance_chart = go.Figure(
+        go.Bar(
+            x=type_summary["Jenis"],
+            y=type_summary["Budget_Gap"] / IDR_M,
+            marker_color=["#27AE60" if x > 0 else "#E74C3C" if x < 0 else "#1A5276" for x in type_summary["Budget_Gap"]],
+            text=type_summary["Budget_Gap"].apply(
+                lambda x: f"{'Surplus' if x > 0 else 'Defisit' if x < 0 else 'On Budget'} | {format_idr(abs(x))}"
+            ),
+            textposition="outside",
+            textfont=dict(size=12, color="#1C2833"),
+        )
+    )
+    variance_chart.add_hline(y=0, line_color="#566573", line_width=1.5, line_dash="dot")
+    variance_chart.update_layout(
+        **LAYOUT_BASE,
+        height=360,
+        yaxis=dict(**AX, title="Selisih Budget (Juta Rupiah)"),
+        xaxis=dict(**AX, title="Jenis"),
+        margin=dict(t=40, b=20, l=10, r=10),
+    )
+    st.plotly_chart(variance_chart, use_container_width=True)
 
 
 def render_tab_po(df, po_data):
@@ -1458,7 +1467,7 @@ def render_tab_lvp(df_all, df_scope):
     fig.add_bar(x=lvp_parent["Label"], y=lvp_parent["Ext_BP"] / IDR_M, name="Budget", marker_color="#D9D2E9")
     fig.add_bar(x=lvp_parent["Label"], y=lvp_parent["Ext_Actual"] / IDR_M, name="Actual", marker_color="#7D3C98")
     fig.add_bar(x=lvp_parent["Label"], y=lvp_parent["Ext_Unit_Price"] / IDR_M, name="Harga Jual", marker_color="#B6D7A8")
-    fig.update_layout(**LAYOUT_BASE, barmode="group", height=340, yaxis=dict(**AX, title="Juta Rupiah"), legend=dict(orientation="h", y=1.12), margin=dict(t=40, b=20, l=10, r=10))
+    fig.update_layout(**LAYOUT_BASE, barmode="group", height=340, yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
     st.plotly_chart(fig, use_container_width=True)
 
     if not df_scope.empty:
@@ -1584,7 +1593,6 @@ def render_tab_data(df, df_all, df_fin, file_name, show_scope):
 def main():
     set_page()
     inject_css()
-    require_login()
 
     category, classifications, ket, show_scope = render_sidebar()
     if "df_all" not in st.session_state:
