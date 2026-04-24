@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.git/
+.gitignore
+.venv/
+venv/
+env/
+.sixth/
+
+# Jangan masukkan data project ke image Docker.
+# User tetap upload file Excel lewat dashboard.
+*.xlsx
+*.xls
+*.csv
+*.json
+*.sqlite
+*.db
+data/
+
+*.log
+.DS_Store
+Thumbs.db

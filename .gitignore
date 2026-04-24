@@ -1,0 +1,28 @@
+# Python cache and local environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local app/runtime data
+*.sqlite
+*.db
+data/
+.streamlit/secrets.toml
+
+# Office datasets - do not commit company data
+*.xlsx
+*.xls
+*.csv
+*.json
+
+# Local tool/cache folders
+.sixth/
+.codex/
+.agents/
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
