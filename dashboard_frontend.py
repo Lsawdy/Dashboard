@@ -69,18 +69,6 @@ DISPLAY_CATEGORY_NAMES = {
     "LVP": "2 Unit Panel LVP 65kA, 4Pole",
 }
 
-TIMEZONE_OPTIONS = {
-    "WIB (Asia/Jakarta)": "Asia/Jakarta",
-    "WITA (Asia/Makassar)": "Asia/Makassar",
-    "WIT (Asia/Jayapura)": "Asia/Jayapura",
-    "Singapore": "Asia/Singapore",
-    "Istanbul": "Europe/Istanbul",
-    "London": "Europe/London",
-    "New York": "America/New_York",
-    "Los Angeles": "America/Los_Angeles",
-    "UTC": "UTC",
-}
-
 KAT_COLOR = {
     "MVP": "#1f618d",
     "LVP": "#7d3c98",
@@ -385,15 +373,24 @@ def section_title(text, tone=""):
     st.markdown(f"<div class='section-title{tone_class}'>{text}</div>", unsafe_allow_html=True)
 
 
+def get_viewer_timezone():
+    timezone_name = getattr(st.context, "timezone", None) or "Asia/Jakarta"
+    try:
+        ZoneInfo(timezone_name)
+        return timezone_name
+    except Exception:
+        return "Asia/Jakarta"
+
+
 @st.fragment(run_every="1s")
 def render_live_datetime(mode="full"):
     compact = mode == "compact"
-    timezone_name = st.session_state.get("viewer_timezone", "Asia/Jakarta")
+    timezone_name = get_viewer_timezone()
     now = datetime.now(ZoneInfo(timezone_name))
     offset = now.strftime("%z")
     offset_label = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
     zone_label = timezone_name.replace("_", " ")
-    subtitle = "Local time" if compact else "Current time based on selected time zone"
+    subtitle = "Local time" if compact else "Current time based on viewer location"
     time_value = now.strftime("%H:%M:%S")
     date_value = now.strftime("%A, %d %B %Y")
     zone_value = offset_label if compact else f"{zone_label} | {offset_label}"
@@ -451,15 +448,6 @@ def render_sidebar():
             """,
             unsafe_allow_html=True,
         )
-        timezone_label = st.selectbox(
-            "Time Zone",
-            list(TIMEZONE_OPTIONS.keys()),
-            index=list(TIMEZONE_OPTIONS.values()).index(st.session_state.get("viewer_timezone", "Asia/Jakarta"))
-            if st.session_state.get("viewer_timezone", "Asia/Jakarta") in TIMEZONE_OPTIONS.values()
-            else 0,
-            key="viewer_timezone_label",
-        )
-        st.session_state["viewer_timezone"] = TIMEZONE_OPTIONS[timezone_label]
         render_live_datetime("compact")
         st.markdown("<hr style='margin:12px 0'>", unsafe_allow_html=True)
         has_data = "df_all" in st.session_state
