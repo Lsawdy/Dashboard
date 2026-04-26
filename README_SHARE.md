@@ -19,4 +19,3 @@ streamlit_app.py
 ## Catatan
 
 - Jangan upload file Excel proyek atau data internal ke GitHub.
-- Atur password dashboard melalui `KTT_DASHBOARD_PASSWORD` di Streamlit Secrets.

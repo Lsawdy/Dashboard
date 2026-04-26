@@ -1,10 +1,12 @@
 import os
 import hashlib
+import json
 import sqlite3
 from datetime import datetime
 
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
 
 from dashboard_backend import (
@@ -38,6 +40,34 @@ from dashboard_backend import (
 
 APP_DIR = os.path.dirname(__file__)
 HISTORY_DB = os.environ.get("KTT_HISTORY_DB", os.path.join(APP_DIR, "dashboard_upload_history.sqlite"))
+INSIGHT_WORKBOOK_PATH = os.path.join(
+    APP_DIR,
+    "outputs",
+    "costing_krebet_categorized",
+    "Costing_Krebet_Categorized.xlsx",
+)
+ACTION_TRACKER_PATH = os.path.join(APP_DIR, "dashboard_action_tracker.json")
+
+ACTION_STATUS_OPTIONS = [
+    "Belum Dicek",
+    "Perlu Konfirmasi",
+    "Sedang Diproses",
+    "Menunggu Dokumen",
+    "Selesai",
+]
+
+ACTION_STATUS_LABELS = {
+    "Belum Dicek": "🟧 Belum Dicek",
+    "Perlu Konfirmasi": "🟨 Perlu Konfirmasi",
+    "Sedang Diproses": "🟦 Sedang Diproses",
+    "Menunggu Dokumen": "🟪 Menunggu Dokumen",
+    "Selesai": "🟩 Selesai",
+}
+
+DISPLAY_CATEGORY_NAMES = {
+    "MVP": "2 Unit Panel MVP 6,6KV",
+    "LVP": "2 Unit Panel LVP 65kA, 4Pole",
+}
 
 KAT_COLOR = {
     "MVP": "#1f618d",
@@ -68,8 +98,10 @@ AX = dict(
 
 LEGEND_STYLE = dict(
     orientation="h",
-    y=1.12,
-    font=dict(size=12, color="#1B2631"),
+    y=1.16,
+    x=0,
+    xanchor="left",
+    font=dict(size=13, color="#1B2631"),
     bgcolor="rgba(255,255,255,0.94)",
     bordercolor="#D6DBDF",
     borderwidth=1,
@@ -157,29 +189,40 @@ def load_upload_history(limit=30):
         return __import__("pandas").read_sql_query(query, conn, params=(limit,))
 
 
+def get_insight_workbook():
+    if not os.path.exists(INSIGHT_WORKBOOK_PATH):
+        return None, None
+    try:
+        with open(INSIGHT_WORKBOOK_PATH, "rb") as workbook_file:
+            return os.path.basename(INSIGHT_WORKBOOK_PATH), workbook_file.read()
+    except OSError:
+        return None, None
+
+
 def inject_css():
     st.markdown(
         """
         <style>
         .stApp {background:#F4F7FB;}
-        .main .block-container {padding-top:1rem;padding-bottom:2rem;max-width:1550px;}
+        .main .block-container {padding-top:.8rem;padding-bottom:1.7rem;max-width:1420px;}
         section[data-testid="stSidebar"]{background:linear-gradient(180deg,#0D1B2A,#16324F);}
         section[data-testid="stSidebar"] *{color:#EAF4FB!important;}
         section[data-testid="stSidebar"] hr{border-color:#36526D!important;}
+        .js-plotly-plot .plotly .modebar{display:none!important;}
         .hero{
             background:linear-gradient(120deg,#0D1B2A,#1A5276 55%,#0E6655);
-            border-radius:20px;padding:26px 30px;margin-bottom:18px;
+            border-radius:18px;padding:20px 24px;margin-bottom:16px;
             box-shadow:0 10px 30px rgba(0,0,0,.12);
         }
-        .hero h1{color:#fff;margin:0;font-size:32px;font-weight:900;line-height:1.15;}
-        .hero p{color:#D6EAF8;margin:9px 0 0;font-size:16px;line-height:1.7;}
+        .hero h1{color:#fff;margin:0;font-size:26px;font-weight:900;line-height:1.15;}
+        .hero p{color:#D6EAF8;margin:8px 0 0;font-size:14px;line-height:1.6;}
         .section-label{
-            margin:8px 0 10px;font-size:14px;font-weight:900;color:#4B5D70;
+            margin:8px 0 9px;font-size:13px;font-weight:900;color:#4B5D70;
             text-transform:uppercase;letter-spacing:.7px;
         }
         .kpi{
-            background:#fff;border-radius:16px;padding:18px 20px;border-top:6px solid #2471A3;
-            box-shadow:0 6px 18px rgba(0,0,0,.06);min-height:138px;margin-bottom:10px;
+            background:#fff;border-radius:16px;padding:16px 18px;border-top:6px solid #2471A3;
+            box-shadow:0 6px 18px rgba(0,0,0,.06);min-height:122px;margin-bottom:10px;
             display:flex;flex-direction:column;justify-content:space-between;
         }
         .kpi.blue{border-top-color:#1A5276;}
@@ -190,9 +233,9 @@ def inject_css():
         .kpi.teal{border-top-color:#0E6655;}
         .kpi.gray{border-top-color:#616A6B;}
         .kpi.yellow{border-top-color:#B7950B;}
-        .kpi-lbl{font-size:14px;color:#4B5D70;font-weight:900;text-transform:uppercase;letter-spacing:.5px;line-height:1.4;}
-        .kpi-val{font-size:31px;font-weight:900;color:#17202A;margin:10px 0 4px;line-height:1.1;}
-        .kpi-sub{font-size:15px;color:#566573;line-height:1.6;}
+        .kpi-lbl{font-size:13px;color:#4B5D70;font-weight:900;text-transform:uppercase;letter-spacing:.5px;line-height:1.35;}
+        .kpi-val{font-size:25px;font-weight:900;color:#17202A;margin:8px 0 4px;line-height:1.1;}
+        .kpi-sub{font-size:13px;color:#566573;line-height:1.55;}
         .info-box{
             background:#fff;border-radius:14px;padding:18px 20px;border-left:6px solid #1A5276;
             box-shadow:0 4px 14px rgba(0,0,0,.05);margin-bottom:12px;
@@ -263,16 +306,21 @@ def inject_css():
             background:#1A5276!important;color:white!important;border-radius:8px!important;
             padding:6px 16px!important;font-size:12px!important;font-weight:700!important;border:none!important;
         }
-        .stTabs [data-baseweb="tab"]{font-size:15px;font-weight:800;padding:12px 14px;color:#1C2833!important;}
+        .stTabs [data-baseweb="tab"]{font-size:14px;font-weight:800;padding:11px 13px;color:#1C2833!important;}
         div[data-testid="stMetric"]{
             background:#fff;border:1px solid #E5E8EC;border-radius:14px;padding:14px 16px;box-shadow:0 2px 10px rgba(0,0,0,.04);
         }
         div[data-testid="stMetricLabel"] p{font-size:14px!important;font-weight:800!important;color:#5D6D7E!important;}
-        div[data-testid="stMetricValue"]{font-size:28px!important;font-weight:900!important;color:#1B2631!important;}
+        div[data-testid="stMetricValue"]{font-size:24px!important;font-weight:900!important;color:#1B2631!important;}
         div[data-testid="stMetricDelta"]{font-size:14px!important;font-weight:700!important;}
         .footer-note{text-align:center;padding:22px 0 8px;border-top:1px solid #E5E8EC;margin-top:24px;color:#7B8A8B;font-size:13px;}
         .js-plotly-plot .plotly .legend text{fill:#1B2631!important;}
         .js-plotly-plot .plotly .legendtitletext{fill:#1B2631!important;}
+        .js-plotly-plot .plotly .xtick text,
+        .js-plotly-plot .plotly .ytick text,
+        .js-plotly-plot .plotly .gtitle,
+        .js-plotly-plot .plotly .ytitle,
+        .js-plotly-plot .plotly .xtitle{fill:#1B2631!important;}
         </style>
         """,
         unsafe_allow_html=True,
@@ -325,6 +373,70 @@ def section_title(text, tone=""):
     st.markdown(f"<div class='section-title{tone_class}'>{text}</div>", unsafe_allow_html=True)
 
 
+def render_live_datetime(mode="full"):
+    compact = mode == "compact"
+    height = 132 if compact else 126
+    padding = "12px 14px" if compact else "16px 18px"
+    title_size = "10px" if compact else "12px"
+    time_size = "22px" if compact else "28px"
+    date_size = "12px" if compact else "14px"
+    zone_size = "11px" if compact else "12px"
+    subtitle = "Local time" if compact else "Local time based on viewer location"
+    html = f"""
+    <div id="live-clock-card" style="
+        background: linear-gradient(135deg, #0D1B2A, #1A5276 60%, #117A65);
+        border-radius: 16px;
+        padding: {padding};
+        color: #FFFFFF;
+        box-shadow: 0 6px 18px rgba(0,0,0,.10);
+        font-family: 'Segoe UI', Arial, sans-serif;
+        min-height: {height - 16}px;
+    ">
+        <div style="font-size:{title_size};font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:#D6EAF8;">
+            {subtitle}
+        </div>
+        <div id="live-clock-time" style="font-size:{time_size};font-weight:900;line-height:1.1;margin:8px 0 4px;">--:--:--</div>
+        <div id="live-clock-date" style="font-size:{date_size};font-weight:700;color:#EAF4FB;line-height:1.45;">Memuat tanggal...</div>
+        <div id="live-clock-zone" style="font-size:{zone_size};font-weight:700;color:#BFD7EA;line-height:1.35;margin-top:4px;word-break:break-word;">Detecting timezone...</div>
+    </div>
+    <script>
+    const updateClock = () => {{
+        const now = new Date();
+        const locale = navigator.language || 'id-ID';
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local Time';
+        const timeFmt = new Intl.DateTimeFormat(locale, {{
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false
+        }});
+        const dateFmt = new Intl.DateTimeFormat(locale, {{
+            weekday: 'long',
+            day: '2-digit',
+            month: 'long',
+            year: 'numeric'
+        }});
+        const offsetMinutes = -now.getTimezoneOffset();
+        const sign = offsetMinutes >= 0 ? '+' : '-';
+        const absMinutes = Math.abs(offsetMinutes);
+        const offsetHours = String(Math.floor(absMinutes / 60)).padStart(2, '0');
+        const offsetMins = String(absMinutes % 60).padStart(2, '0');
+        const fullZoneLabel = `${{tz.replace(/_/g, ' ')}} | UTC${{sign}}${{offsetHours}}:${{offsetMins}}`;
+        const compactZoneLabel = `UTC${{sign}}${{offsetHours}}:${{offsetMins}}`;
+        const timeEl = document.getElementById('live-clock-time');
+        const dateEl = document.getElementById('live-clock-date');
+        const zoneEl = document.getElementById('live-clock-zone');
+        if (timeEl) timeEl.textContent = timeFmt.format(now).split('.').join(':');
+        if (dateEl) dateEl.textContent = dateFmt.format(now);
+        if (zoneEl) zoneEl.textContent = {str(compact).lower()} ? compactZoneLabel : fullZoneLabel;
+    }};
+    updateClock();
+    setInterval(updateClock, 1000);
+    </script>
+    """
+    components.html(html, height=height)
+
+
 @st.cache_data(show_spinner="Memuat data...")
 def cached_load_file(file_bytes):
     return load_file(file_bytes)
@@ -347,44 +459,18 @@ def render_sidebar():
             """
             <div style='text-align:center;margin-top:-24px'>
                 <div style='font-size:20px;font-weight:900;color:#EAF4FB;line-height:1.2'>PT KRESNA KARYA TEKNOLOGI</div>
-                <div style='font-size:14px;color:#BFD7EA;margin-top:4px'>Finance, Accounting, Project Control Dashboard</div>
             </div>
             """,
             unsafe_allow_html=True,
         )
+        render_live_datetime("compact")
         st.markdown("<hr style='margin:12px 0'>", unsafe_allow_html=True)
         has_data = "df_all" in st.session_state
-        if has_data:
-            st.markdown(
-                "<div style='font-size:13px;font-weight:800;color:#EAF4FB;margin-bottom:6px'>Ganti / Upload File Baru</div>",
-                unsafe_allow_html=True,
-            )
-            st.markdown("<div class='sb-up'>", unsafe_allow_html=True)
-            sb_file = st.file_uploader("", type=["xlsx"], key="sb_up", label_visibility="collapsed")
-            st.markdown("</div>", unsafe_allow_html=True)
-            if sb_file is not None:
-                with st.spinner("Memuat file baru..."):
-                    cached_load_file.clear()
-                    cached_load_po.clear()
-                    file_bytes = sb_file.getvalue()
-                    df_all = cached_load_file(file_bytes)
-                    po_data = cached_load_po(file_bytes)
-                    file_name = sb_file.name.replace(".xlsx", "").replace("_", " ").title()
-                    store_dataset(df_all, file_name, po_data)
-                    save_upload_history(
-                        file_name,
-                        file_bytes,
-                        df_all,
-                        st.session_state["df_fin"],
-                        st.session_state["df_scope"],
-                    )
-                st.rerun()
-            st.markdown("<hr>", unsafe_allow_html=True)
 
         if has_data:
             df_fin_sb = st.session_state["df_fin"]
             st.markdown("**Filter Data**")
-            category_options = ["Semua"] + sorted(df_fin_sb["Kategori"].dropna().unique().tolist())
+            category_options = ["Semua"] + sorted(get_display_category(df_fin_sb).dropna().unique().tolist())
             status_options = sorted(df_fin_sb["Klasifikasi"].dropna().unique().tolist())
             ket_options = ["Semua"] + sorted([k for k in df_fin_sb["Ket"].unique().tolist() if k not in ("NAN", "nan", "<NA>")])
             category = st.selectbox("Kategori", category_options, key="k_category")
@@ -414,12 +500,29 @@ def render_sidebar():
         return category, classifications, ket, show_scope
 
 
+def drop_dashboard_headers(df_all):
+    data = df_all.copy()
+    category_display = get_display_category(data).fillna("").astype(str).str.strip()
+    canonical_display = data["Kategori"].fillna("").astype(str).str.strip().replace(DISPLAY_CATEGORY_NAMES)
+    desc = data["Deskripsi"].fillna("").astype(str).str.strip()
+    header_like_mask = (
+        (desc.eq(category_display) | desc.eq(canonical_display))
+        & data["Ext_BP"].fillna(0).eq(0)
+        & data["Ext_Actual"].fillna(0).eq(0)
+        & data["Ext_Unit_Price"].fillna(0).eq(0)
+    )
+    return data.loc[~header_like_mask].copy()
+
+
 def store_dataset(df_all, file_name, po_data=None):
+    df_all = drop_dashboard_headers(df_all)
     st.session_state["df_all"] = df_all
     st.session_state["df_fin"] = df_all[df_all["Tipe_Item"].isin(["Item Satuan", "Item Sepaket"])].copy()
     st.session_state["df_scope"] = df_all[df_all["Tipe_Item"] == "Komponen Sepaket"].copy()
     st.session_state["po_data"] = po_data if po_data is not None else None
     st.session_state["file_name"] = file_name
+    reset_action_tracker(file_name)
+    return df_all
 
 
 def render_upload_page():
@@ -435,7 +538,7 @@ def render_upload_page():
             """
             <div style='text-align:center;margin:16px 0 22px'>
                 <div style='font-size:28px;font-weight:900;color:#1C2833'>Project Costing Dashboard</div>
-                <div style='font-size:15px;color:#5D6D7E;margin-top:6px'>Upload file Excel proyek untuk melihat posisi budget, actual, margin, dan tindak lanjut.</div>
+                <div style='font-size:15px;color:#5D6D7E;margin-top:6px'>Unggah file costing proyek untuk menampilkan ringkasan anggaran, realisasi biaya, margin, dan area tindak lanjut secara terstruktur.</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -445,14 +548,14 @@ def render_upload_page():
             <div class='upload-top'>
                 <div style='font-size:20px;font-weight:800;color:#1A5276;margin-bottom:8px'>Upload File Excel Project</div>
                 <div style='font-size:14px;color:#5D6D7E;line-height:1.8'>
-                    Pilih file <b>.xlsx</b> proyek apa pun.<br>
-                    Dashboard akan otomatis terbentuk setelah file dipilih.
+                    Tarik file atau pilih file <b>.xlsx</b> proyek dari komputer Anda.<br>
+                    Sistem akan membaca file mentah, menyesuaikan struktur datanya untuk kebutuhan dashboard, lalu langsung menampilkan hasil analisis tanpa perlu membuat file baru secara manual.
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
-        uploaded = st.file_uploader("", type=["xlsx"], key="main_upload", label_visibility="collapsed")
+        uploaded = st.file_uploader("Upload file costing project", type=["xlsx"], key="main_upload", label_visibility="collapsed")
         if uploaded is not None:
             with st.spinner("Memproses file..."):
                 cached_load_file.clear()
@@ -461,7 +564,7 @@ def render_upload_page():
                 df_all = cached_load_file(file_bytes)
                 po_data = cached_load_po(file_bytes)
                 file_name = uploaded.name.replace(".xlsx", "").replace("_", " ").title()
-                store_dataset(df_all, file_name, po_data)
+                df_all = store_dataset(df_all, file_name, po_data)
                 save_upload_history(
                     file_name,
                     file_bytes,
@@ -478,20 +581,23 @@ def render_upload_page():
 
 
 def render_header(file_name):
-    main_col, action_col, btn_col = st.columns([5, 1.3, 1])
+    main_col, time_col, action_col, btn_col = st.columns([4.2, 1.7, 1.1, 1])
     with main_col:
         st.markdown(
             f"""
             <div class='hero'>
                 <h1>{file_name}</h1>
                 <p>
-                    Tampilan ini difokuskan untuk tim finance, accounting, dan project control.
-                    Dashboard menyorot area yang paling penting: posisi budget, realisasi biaya, margin, biaya yang masih parkir, dan tindak lanjut yang perlu dilakukan.
+                    Dashboard ini menyajikan ringkasan posisi anggaran, realisasi biaya, margin, serta prioritas tindak lanjut
+                    untuk membantu evaluasi kinerja biaya proyek dan mendukung pengambilan keputusan manajemen secara lebih cepat dan terarah.
                 </p>
             </div>
             """,
             unsafe_allow_html=True,
         )
+    with time_col:
+        st.markdown("<div style='margin-top:12px'></div>", unsafe_allow_html=True)
+        render_live_datetime("full")
     with action_col:
         st.markdown("<div style='margin-top:16px'></div>", unsafe_allow_html=True)
         if "df_fin" in st.session_state and "df_scope" in st.session_state:
@@ -508,7 +614,7 @@ def render_header(file_name):
     with btn_col:
         st.markdown("<div style='margin-top:16px'></div>", unsafe_allow_html=True)
         if st.button("Ganti File", use_container_width=True):
-            for key in ["df_all", "df_fin", "df_scope", "po_data", "file_name"]:
+            for key in ["df_all", "df_fin", "df_scope", "po_data", "file_name", "processed_preview", "show_processed_notice"]:
                 st.session_state.pop(key, None)
             st.rerun()
 
@@ -564,13 +670,29 @@ def render_kpis(df, df_fin, df_scope, metrics):
         kpi("Saving Confirmed", f"{metrics['counts']['saving']} item", format_idr(metrics["saving_df"]["Selisih_Budget"].sum()), "green"),
         unsafe_allow_html=True,
     )
-    lvp_items = int((df_fin["Kategori"] == "LVP").sum()) + int(df_scope.shape[0])
+    all_stop_df = __import__("pandas").concat([df_fin.copy(), df_scope.copy()], ignore_index=True)
+    package_meta = build_package_meta(all_stop_df)
+    stop_total = int((all_stop_df["Ket"] == "STOP").sum())
+    package_stop_note = "Tidak ada paket STOP"
+    has_packaged_stop = False
+    if package_meta:
+        package_notes = []
+        for meta in package_meta.values():
+            package_rows = all_stop_df[
+                (get_display_category(all_stop_df) == meta["category"])
+                & (all_stop_df["Ket"] == "STOP")
+            ]
+            if not package_rows.empty:
+                package_notes.append(f"{meta['category']} ({len(package_rows)} baris paket)")
+        if package_notes:
+            has_packaged_stop = True
+            package_stop_note = "; ".join(package_notes)
     d5.markdown(
         kpi(
-            "Status STOP / LVP",
-            f"{metrics['counts']['stop']} STOP",
-            f"{lvp_items} item terkait paket LVP" if lvp_items > 0 else "Tidak ada paket LVP",
-            "purple" if lvp_items > 0 else "gray",
+            "Status STOP",
+            f"{stop_total} item / baris",
+            package_stop_note,
+            "purple" if has_packaged_stop else "red",
         ),
         unsafe_allow_html=True,
     )
@@ -605,10 +727,11 @@ def render_alerts(metrics):
     st.markdown("<hr style='border:none;border-top:1px solid #E5E8EC;margin:14px 0'>", unsafe_allow_html=True)
 
 
-def render_tab_finance(df, metrics):
-    category_summary = build_category_summary(df)
+def render_tab_finance(df, df_all, metrics):
+    category_summary = build_category_summary_display(df, df_all)
     margin_table = build_margin_table(df)
     variance_info = build_budget_variance_explanation(metrics)
+    category_axis_labels = category_summary["Kategori_Tampil"].apply(wrap_axis_label) if not category_summary.empty else []
 
     section_title("Makna Angka Utama", "teal")
     c1, c2, c3 = st.columns(3)
@@ -671,13 +794,18 @@ def render_tab_finance(df, metrics):
             st.markdown(
                 f"""
                 <div class='status-card' style='border-left-color:{KAT_COLOR.get(row["Kategori"], "#7F8C8D")}'>
-                    <h4>{row["Kategori"]}</h4>
+                    <h4>{row.get("Kategori_Tampil", row["Kategori"])}</h4>
                     <p>
                         Budget: <b>{format_idr(row["Budget"])}</b> |
                         Actual: <b style='color:{util_color}'>{format_idr(row["Actual"])}</b> |
                         Harga Jual: <b>{format_idr(row["Sales"])}</b> |
                         Selisih Budget: <b style='color:{gap_color}'>{format_idr(abs(row["Budget_Gap"]))}</b> |
                         Margin: <b style='color:{margin_color}'>{format_idr(abs(row["Margin_Value"]))}</b>
+                    </p>
+                    <p>
+                        {int(row.get("Item_Keuangan", row.get("Items", 0)))} item keuangan |
+                        {int(row.get("Komponen_Sepaket", 0))} komponen sepaket |
+                        {int(row.get("Total_Baris", row.get("Items", 0)))} total baris
                     </p>
                 </div>
                 """,
@@ -714,23 +842,24 @@ def render_tab_finance(df, metrics):
     with right:
         fig_gap = go.Figure(
             go.Bar(
-                x=category_summary["Kategori"],
+                x=category_axis_labels,
                 y=category_summary["Budget_Gap"] / IDR_M,
                 marker_color=["#27AE60" if x >= 0 else "#E74C3C" for x in category_summary["Budget_Gap"]],
                 text=category_summary["Budget_Gap"].apply(lambda x: format_idr(abs(x))),
                 textposition="outside",
                 textfont=dict(size=12, color="#2C3E50"),
+                cliponaxis=False,
             )
         )
         fig_gap.add_hline(y=0, line_color="#2C3E50", line_width=1.5, line_dash="dot")
-        fig_gap.update_layout(**LAYOUT_BASE, height=420, yaxis=dict(**AX, title="Juta Rupiah"), margin=dict(t=40, b=20, l=10, r=10))
+        fig_gap.update_layout(**LAYOUT_BASE, height=420, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), xaxis=dict(**AX, automargin=True), margin=dict(t=60, b=44, l=10, r=80))
         st.plotly_chart(fig_gap, use_container_width=True)
 
     group_chart = go.Figure()
-    group_chart.add_bar(x=category_summary["Kategori"], y=category_summary["Budget"] / IDR_M, name="Budget", marker_color="#AED6F1")
-    group_chart.add_bar(x=category_summary["Kategori"], y=category_summary["Actual"] / IDR_M, name="Actual", marker_color="#1A5276")
-    group_chart.add_bar(x=category_summary["Kategori"], y=category_summary["Sales"] / IDR_M, name="Harga Jual", marker_color="#A9DFBF")
-    group_chart.update_layout(**LAYOUT_BASE, barmode="group", height=380, yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
+    group_chart.add_bar(x=category_axis_labels, y=category_summary["Budget"] / IDR_M, name="Budget", marker_color="#AED6F1")
+    group_chart.add_bar(x=category_axis_labels, y=category_summary["Actual"] / IDR_M, name="Actual", marker_color="#1A5276")
+    group_chart.add_bar(x=category_axis_labels, y=category_summary["Sales"] / IDR_M, name="Harga Jual", marker_color="#A9DFBF")
+    group_chart.update_layout(**LAYOUT_BASE, barmode="group", height=380, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), xaxis=dict(**AX, automargin=True), legend=LEGEND_STYLE, margin=dict(t=72, b=44, l=10, r=20))
     st.plotly_chart(group_chart, use_container_width=True)
 
     section_title("Margin per Item", "teal")
@@ -751,13 +880,14 @@ def render_tab_finance(df, metrics):
                 text=margin_table["Margin_Pct"].apply(lambda x: f"{x:.1f}%" if x == x else "-"),
                 textposition="outside",
                 textfont=dict(size=11, color="#1C2833"),
+                cliponaxis=False,
                 customdata=margin_table["Margin_Rp"] / IDR_M,
                 hovertemplate="%{y}<br>Margin: %{x:.1f}% | Rp %{customdata:.1f} jt<extra></extra>",
             )
         )
         fig_margin.add_vline(x=0, line_color="#E74C3C", line_width=1.5, line_dash="dot")
         fig_margin.add_vline(x=15, line_color="#E67E22", line_width=1, line_dash="dash")
-        fig_margin.update_layout(**LAYOUT_BASE, height=max(320, len(margin_table) * 46 + 60), xaxis=dict(**AX, title="Margin %"), yaxis=dict(**AX, title=""), margin=dict(t=10, b=10, l=10, r=110))
+        fig_margin.update_layout(**LAYOUT_BASE, height=max(320, len(margin_table) * 46 + 60), uniformtext_minsize=10, uniformtext_mode="show", xaxis=dict(**AX, title="Margin %"), yaxis=dict(**AX, title=""), margin=dict(t=20, b=15, l=10, r=140))
         st.plotly_chart(fig_margin, use_container_width=True)
 
 
@@ -766,6 +896,7 @@ def render_tab_management(file_name, df, df_all, df_scope, metrics):
     decision = build_management_decision_summary(file_name, df, metrics, quality_score)
     variance_info = build_budget_variance_explanation(metrics)
     priority_df = build_priority_table(df)
+    package_meta = build_package_meta(df_all)
 
     section_title("Management Decision Dashboard", "purple")
     st.markdown(
@@ -808,7 +939,6 @@ def render_tab_management(file_name, df, df_all, df_scope, metrics):
                 "Area": item["area"],
                 "Keputusan / Arahan": item["decision"],
                 "Dampak Bisnis": item["impact"],
-                "PIC Rekomendasi": item["owner"],
                 "Urgensi": item["urgency"],
             }
         )
@@ -824,6 +954,7 @@ def render_tab_management(file_name, df, df_all, df_scope, metrics):
                 for c in [
                     "Deskripsi",
                     "Kategori",
+                    "Kategori_Asli",
                     "Jenis",
                     "Ket",
                     "Ext_BP",
@@ -831,7 +962,6 @@ def render_tab_management(file_name, df, df_all, df_scope, metrics):
                     "Priority_Level",
                     "Priority_Score",
                     "Priority_Reason",
-                    "Recommended_Owner",
                 ]
                 if c in priority_df.columns
             ]
@@ -843,78 +973,24 @@ def render_tab_management(file_name, df, df_all, df_scope, metrics):
                 "Priority_Level": "Prioritas",
                 "Priority_Score": "Skor",
                 "Priority_Reason": "Alasan",
-                "Recommended_Owner": "PIC",
             }
         )
+        if "Kategori_Asli" in priority_show.columns:
+            priority_show["Kategori"] = priority_show["Kategori_Asli"].replace("", __import__("pandas").NA).fillna(priority_show["Kategori"])
+            priority_show = priority_show.drop(columns=["Kategori_Asli"])
+        priority_source = priority_df.head(12).copy()
+        priority_show["Item"] = priority_source.apply(lambda row: format_package_item_label_compact(row, package_meta), axis=1).values
         for col in ["Budget", "Actual"]:
             if col in priority_show.columns:
                 priority_show[col] = priority_show[col].apply(format_idr)
         st.dataframe(priority_show, use_container_width=True, hide_index=True, height=390)
-
-    section_title("Project Comparison", "blue")
-    st.markdown(
-        alert_box(
-            "Untuk membandingkan Krebet dan Karawang dalam satu layar, upload file project tambahan di bawah ini. Dashboard akan menghitung health score, margin, unplanned cost, STOP exposure, dan revenue tertahan per project.",
-            "info",
-        ),
-        unsafe_allow_html=True,
-    )
-    compare_files = st.file_uploader(
-        "Upload file pembanding (.xlsx)",
-        type=["xlsx"],
-        accept_multiple_files=True,
-        key="compare_projects",
-    )
-
-    profiles = [build_project_profile(file_name, df, df_scope)]
-    if compare_files:
-        for uploaded in compare_files:
-            try:
-                comp_all = cached_load_file(uploaded.getvalue())
-                comp_fin = comp_all[comp_all["Tipe_Item"].isin(["Item Satuan", "Item Sepaket"])].copy()
-                comp_scope = comp_all[comp_all["Tipe_Item"] == "Komponen Sepaket"].copy()
-                comp_name = uploaded.name.replace(".xlsx", "").replace("_", " ").title()
-                profiles.append(build_project_profile(comp_name, comp_fin, comp_scope))
-            except Exception as exc:
-                st.markdown(alert_box(f"File {uploaded.name} gagal diproses: {exc}", "err"), unsafe_allow_html=True)
-
-    profile_df = __import__("pandas").DataFrame(profiles)
-    if not profile_df.empty:
-        chart_df = profile_df.copy()
-        fig_compare = go.Figure()
-        fig_compare.add_bar(x=chart_df["Project"], y=chart_df["Margin"] / IDR_M, name="Margin", marker_color="#1A7A4A")
-        fig_compare.add_bar(x=chart_df["Project"], y=chart_df["Unplanned Cost"] / IDR_M, name="Unplanned Cost", marker_color="#E67E22")
-        fig_compare.add_bar(x=chart_df["Project"], y=chart_df["STOP Actual"] / IDR_M, name="STOP Actual", marker_color="#A93226")
-        fig_compare.update_layout(**LAYOUT_BASE, barmode="group", height=360, yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
-        st.plotly_chart(fig_compare, use_container_width=True)
-
-        display_df = profile_df.copy()
-        money_cols = [
-            "Budget",
-            "Actual",
-            "Harga Jual",
-            "Selisih Budget",
-            "Margin",
-            "Unplanned Cost",
-            "STOP Actual",
-            "Budget Parkir",
-            "Jasa Revenue Tertahan",
-            "Material Actual 0",
-        ]
-        for col in money_cols:
-            if col in display_df.columns:
-                display_df[col] = display_df[col].apply(format_idr)
-        for col in ["Margin %", "Utilization %"]:
-            if col in display_df.columns:
-                display_df[col] = display_df[col].apply(lambda x: f"{x:.1f}%")
-        st.dataframe(display_df, use_container_width=True, hide_index=True, height=260)
 
 
 def render_tab_comparison(file_name, df, df_scope):
     section_title("Comparison Project", "blue")
     st.markdown(
         alert_box(
-            "Gunakan tab ini untuk membandingkan project aktif dengan file project lain seperti Krebet dan Karawang. "
+            "Gunakan tab ini untuk membandingkan project aktif dengan file project lain yang format datasetnya sama. "
             "Fokus perbandingan: health score, surplus/defisit budget, margin, unplanned cost, STOP exposure, budget parkir, dan revenue tertahan.",
             "info",
         ),
@@ -967,9 +1043,11 @@ def render_tab_comparison(file_name, df, df_scope):
         **LAYOUT_BASE,
         barmode="group",
         height=410,
+        uniformtext_minsize=11,
+        uniformtext_mode="show",
         yaxis=dict(**AX, title="Juta Rupiah"),
         legend=LEGEND_STYLE,
-        margin=dict(t=45, b=25, l=10, r=10),
+        margin=dict(t=72, b=28, l=10, r=20),
     )
     st.plotly_chart(fig, use_container_width=True)
 
@@ -992,7 +1070,710 @@ def render_tab_comparison(file_name, df, df_scope):
     for col in ["Margin %", "Utilization %"]:
         if col in display_df.columns:
             display_df[col] = display_df[col].apply(lambda x: f"{x:.1f}%")
-    st.dataframe(display_df, use_container_width=True, hide_index=True, height=320)
+        st.dataframe(display_df, use_container_width=True, hide_index=True, height=320)
+
+
+def get_display_category(data):
+    if "Kategori_Asli" in data.columns:
+        cat = data["Kategori_Asli"].fillna("").astype(str).str.strip()
+        return cat.where(cat.ne(""), data["Kategori"].fillna("").astype(str).str.strip())
+    base = data["Kategori"].fillna("").astype(str).str.strip()
+    return base.replace(DISPLAY_CATEGORY_NAMES)
+
+
+def get_category_display_name(category):
+    text = str(category or "").strip()
+    return DISPLAY_CATEGORY_NAMES.get(text, text)
+
+
+def wrap_axis_label(text):
+    value = str(text or "").strip()
+    if value == "2 Unit Panel LVP 65kA, 4Pole":
+        return "2 Unit Panel LVP 65kA,<br>4Pole"
+    if value == "2 Unit Panel MVP 6,6KV":
+        return "2 Unit Panel MVP<br>6,6KV"
+    if len(value) > 18 and " " in value:
+        mid = value.rfind(" ", 0, len(value) // 2 + 4)
+        if mid > 0:
+            return f"{value[:mid]}<br>{value[mid + 1:]}"
+    return value
+
+
+def normalize_action_status(status):
+    text = str(status or "").strip()
+    if text in ACTION_STATUS_OPTIONS:
+        return text
+    for plain, label in ACTION_STATUS_LABELS.items():
+        if text == label:
+            return plain
+    return "Belum Dicek"
+
+
+def format_action_status(status):
+    return ACTION_STATUS_LABELS.get(normalize_action_status(status), ACTION_STATUS_LABELS["Belum Dicek"])
+
+
+def build_package_meta(df_all):
+    if df_all is None or len(df_all) == 0:
+        return {}
+    data = df_all.copy()
+    data["Kategori_Tampil"] = get_display_category(data)
+    meta = {}
+    for category_name, group in data.groupby("Kategori_Tampil", dropna=False):
+        parent_mask = group["Tipe_Item"].astype(str).eq("Item Sepaket")
+        header_like_mask = (
+            group["Deskripsi"].fillna("").astype(str).str.strip().eq(str(category_name).strip())
+            & group["Ext_BP"].fillna(0).eq(0)
+            & group["Ext_Actual"].fillna(0).eq(0)
+            & group["Ext_Unit_Price"].fillna(0).eq(0)
+        )
+        parent_count = int((parent_mask & ~header_like_mask).sum())
+        component_count = int(group["Tipe_Item"].astype(str).eq("Komponen Sepaket").sum())
+        package_total = parent_count + component_count
+        if component_count <= 0:
+            continue
+        meta[str(category_name).strip()] = {
+            "category": str(category_name).strip(),
+            "parent_count": parent_count,
+            "component_count": component_count,
+            "package_total": package_total,
+            "summary_label": (
+                f"{str(category_name).strip()} - Paket "
+                f"({package_total} baris: {parent_count} item utama + {component_count} komponen)"
+            ),
+        }
+    return meta
+
+
+def format_package_item_label(row, package_meta=None, include_detail=True):
+    package_meta = package_meta or {}
+    category_name = str(
+        row.get("Kategori_Tampil", row.get("Kategori_Asli", row.get("Kategori", "-")))
+    ).strip()
+    item_name = str(row.get("Deskripsi", "Item")).strip()
+    item_type = str(row.get("Tipe_Item", "")).strip()
+    meta = package_meta.get(category_name)
+    if not meta:
+        return item_name
+
+    summary_label = meta["summary_label"]
+    if item_type == "Komponen Sepaket":
+        return f"{category_name} - Komponen Paket ({meta['component_count']} komponen)"
+    if item_type == "Item Sepaket":
+        if include_detail and item_name and item_name != category_name:
+            return f"{summary_label} | Detail item utama: {item_name}"
+        return summary_label
+    return item_name
+
+
+def format_package_item_label_compact(row, package_meta=None):
+    package_meta = package_meta or {}
+    category_name = str(
+        row.get("Kategori_Tampil", row.get("Kategori_Asli", row.get("Kategori", "-")))
+    ).strip()
+    item_type = str(row.get("Tipe_Item", "")).strip()
+    meta = package_meta.get(category_name)
+    if not meta:
+        return str(row.get("Deskripsi", "Item")).strip()
+    if item_type == "Item Sepaket":
+        if category_name == get_category_display_name("LVP"):
+            return f"{category_name} (paket panel LVP)"
+        return f"{category_name} (paket)"
+    if item_type == "Komponen Sepaket":
+        return f"{category_name} (komponen paket)"
+    return str(row.get("Deskripsi", "Item")).strip()
+
+
+def build_category_summary_display(df_fin, df_all):
+    summary = build_category_summary(df_fin)
+    if summary.empty:
+        return summary
+
+    all_data = df_all.copy()
+    all_data["Kategori_Tampil"] = get_display_category(all_data)
+    header_like_mask = (
+        all_data["Deskripsi"].fillna("").astype(str).str.strip().eq(all_data["Kategori_Tampil"].fillna("").astype(str).str.strip())
+        & all_data["Ext_BP"].fillna(0).eq(0)
+        & all_data["Ext_Actual"].fillna(0).eq(0)
+        & all_data["Ext_Unit_Price"].fillna(0).eq(0)
+    )
+    all_data["Hitung_Baris"] = ~header_like_mask
+    counts = (
+        all_data.groupby("Kategori_Tampil", dropna=False)
+        .agg(
+            Total_Baris=("Hitung_Baris", lambda s: int(s.sum())),
+            Item_Keuangan=("Is_Scope", lambda s: int((~s.astype(bool)).sum())),
+            Komponen_Sepaket=("Is_Scope", lambda s: int(s.astype(bool).sum())),
+        )
+        .reset_index()
+    )
+    counts["Item_Keuangan"] = counts["Total_Baris"] - counts["Komponen_Sepaket"]
+    return summary.merge(counts, on="Kategori_Tampil", how="left")
+
+
+def build_processed_preview(df_all):
+    preview = df_all.copy()
+    preview["Kategori_Tampil"] = get_display_category(preview)
+    header_like_mask = (
+        preview["Deskripsi"].fillna("").astype(str).str.strip().eq(preview["Kategori_Tampil"].fillna("").astype(str).str.strip())
+        & preview["Ext_BP"].fillna(0).eq(0)
+        & preview["Ext_Actual"].fillna(0).eq(0)
+        & preview["Ext_Unit_Price"].fillna(0).eq(0)
+    )
+    preview = preview[~header_like_mask].copy()
+    package_meta = build_package_meta(df_all)
+    preview["Item_Tampil"] = preview.apply(
+        lambda row: format_package_item_label(row, package_meta),
+        axis=1,
+    )
+    show_cols = [
+        c
+        for c in [
+            "Tipe_Item",
+            "Kategori_Tampil",
+            "Item_Tampil",
+            "Jenis",
+            "Ext_BP",
+            "Ext_Actual",
+            "Ext_Unit_Price",
+            "Ket",
+        ]
+        if c in preview.columns
+    ]
+    return preview[show_cols].head(8).rename(
+        columns={
+            "Kategori_Tampil": "Kategori",
+            "Item_Tampil": "Item",
+            "Ext_BP": "Budget",
+            "Ext_Actual": "Actual",
+            "Ext_Unit_Price": "Harga Jual",
+        }
+    )
+
+
+def load_action_tracker():
+    if not os.path.exists(ACTION_TRACKER_PATH):
+        return {}
+    try:
+        with open(ACTION_TRACKER_PATH, "r", encoding="utf-8") as tracker_file:
+            data = json.load(tracker_file)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_action_tracker(data):
+    with open(ACTION_TRACKER_PATH, "w", encoding="utf-8") as tracker_file:
+        json.dump(data, tracker_file, ensure_ascii=False, indent=2)
+
+
+def reset_action_tracker(file_name):
+    tracker_store = load_action_tracker()
+    if str(file_name) in tracker_store:
+        tracker_store.pop(str(file_name), None)
+        save_action_tracker(tracker_store)
+
+
+def build_action_key(file_name, row):
+    raw_key = "||".join(
+        [
+            str(file_name).strip(),
+            str(row.get("Kategori_Asli", row.get("Kategori", ""))).strip(),
+            str(row.get("Deskripsi", "")).strip(),
+            str(row.get("Jenis", "")).strip(),
+            str(row.get("Ket", "")).strip(),
+            str(row.get("Tipe_Item", "")).strip(),
+        ]
+    )
+    return hashlib.sha1(raw_key.encode("utf-8")).hexdigest()
+
+
+def build_issue_label(row, fallback="Perlu review"):
+    issue_parts = []
+    ket = str(row.get("Ket", "")).strip().upper()
+    insight = str(row.get("Insight_Kondisi", "")).strip()
+    budget_status = str(row.get("Status_Budget_Bersih", row.get("Status_Budget_Insight", row.get("Status_Budget", "")))).strip()
+    source = str(row.get("Potential_Source", "")).strip()
+
+    if ket == "STOP":
+        issue_parts.append("STOP")
+    if insight:
+        issue_parts.append(insight)
+    elif budget_status:
+        issue_parts.append(budget_status)
+    elif source:
+        issue_parts.append(source)
+
+    return " | ".join(dict.fromkeys([p for p in issue_parts if p])) or fallback
+
+
+def build_status_visual(status):
+    return format_action_status(status)
+
+
+def prepare_action_editor(file_name, data, default_owner, fallback_issue):
+    pd = __import__("pandas")
+    if data.empty:
+        return pd.DataFrame()
+
+    tracker_store = load_action_tracker().get(str(file_name), {})
+    all_data = st.session_state.get("df_all")
+    package_meta = build_package_meta(all_data if all_data is not None else data)
+    rows = []
+    for _, row in data.iterrows():
+        action_key = build_action_key(file_name, row)
+        saved = tracker_store.get(action_key, {})
+        rows.append(
+            {
+                "Action_Key": action_key,
+                "Kategori": str(row.get("Kategori_Tampil", row.get("Kategori_Asli", row.get("Kategori", "-")))).strip(),
+                "Item": format_package_item_label_compact(row, package_meta),
+                "Isu": build_issue_label(row, fallback_issue),
+                "Status": build_status_visual(saved.get("status", "Belum Dicek")),
+                "Catatan": saved.get("note", str(row.get("Insight_Tindak_Lanjut", "")).strip()),
+                "Update Terakhir": saved.get("updated_at", "-"),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def style_action_status_table(data):
+    if data.empty:
+        return data
+
+    def row_style(row):
+        status = str(row.get("Status", "")).strip()
+        if status == "Selesai":
+            return ["background-color:#D5F5E3;color:#145A32"] * len(row)
+        if status == "Sedang Diproses":
+            return ["background-color:#D6EAF8;color:#154360"] * len(row)
+        if status == "Menunggu Dokumen":
+            return ["background-color:#E8DAEF;color:#512E5F"] * len(row)
+        if status == "Perlu Konfirmasi":
+            return ["background-color:#FCF3CF;color:#7D6608"] * len(row)
+        return ["background-color:#FDEBD0;color:#7E5109"] * len(row)
+
+    return data.style.apply(row_style, axis=1)
+
+
+def summarize_action_board(file_name, section_configs):
+    pd = __import__("pandas")
+    frames = []
+    for data, default_owner, fallback_issue in section_configs:
+        prepared = prepare_action_editor(file_name, data, default_owner, fallback_issue)
+        if not prepared.empty:
+            prepared = prepared.copy()
+            prepared["Section_Key"] = f"{default_owner}|{fallback_issue}"
+            frames.append(prepared)
+
+    if not frames:
+        return {
+            "total": 0,
+            "open": 0,
+            "progress": 0,
+            "done": 0,
+            "waiting": 0,
+            "completion_pct": 0.0,
+            "latest_update": "-",
+            "frame": pd.DataFrame(),
+        }
+
+    board = pd.concat(frames, ignore_index=True)
+    board = board.drop_duplicates(subset=["Action_Key"], keep="last")
+    latest_series = board["Update Terakhir"].replace("-", pd.NA).dropna()
+    total = int(len(board))
+    status_plain = board["Status"].apply(normalize_action_status)
+    done = int(status_plain.eq("Selesai").sum())
+    waiting = int(status_plain.eq("Menunggu Dokumen").sum())
+    progress = int(status_plain.eq("Sedang Diproses").sum())
+    open_count = int(status_plain.isin(["Belum Dicek", "Perlu Konfirmasi"]).sum())
+    completion_pct = (done / total * 100) if total > 0 else 0.0
+    latest_update = latest_series.max() if not latest_series.empty else "-"
+
+    return {
+        "total": total,
+        "open": open_count,
+        "progress": progress,
+        "done": done,
+        "waiting": waiting,
+        "completion_pct": completion_pct,
+        "latest_update": latest_update,
+        "frame": board,
+    }
+
+
+def save_action_editor(file_name, edited_df):
+    tracker_store = load_action_tracker()
+    project_store = tracker_store.setdefault(str(file_name), {})
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    for row in edited_df.to_dict(orient="records"):
+        action_key = str(row.get("Action_Key", "")).strip()
+        if not action_key:
+            continue
+        previous = project_store.get(action_key, {})
+        status = normalize_action_status(row.get("Status", "Belum Dicek"))
+        note = str(row.get("Catatan", "")).strip()
+        changed = (
+            previous.get("status", "Belum Dicek") != status
+            or previous.get("note", "") != note
+        )
+        project_store[action_key] = {
+            "owner": previous.get("owner", ""),
+            "status": status,
+            "note": note,
+            "updated_at": timestamp if changed else previous.get("updated_at", "-"),
+        }
+
+    tracker_store[str(file_name)] = project_store
+    save_action_tracker(tracker_store)
+
+
+def render_action_editor(section_key, title, file_name, data, default_owner, fallback_issue, height=280):
+    editor_df = prepare_action_editor(file_name, data, default_owner, fallback_issue)
+    if editor_df.empty:
+        st.markdown(alert_box("Belum ada item prioritas pada bagian ini.", "info"), unsafe_allow_html=True)
+        return
+
+    status_plain = editor_df["Status"].apply(normalize_action_status)
+    open_count = int(status_plain.isin(["Belum Dicek", "Perlu Konfirmasi"]).sum())
+    progress_count = int(status_plain.isin(["Sedang Diproses", "Menunggu Dokumen"]).sum())
+    done_count = int(status_plain.eq("Selesai").sum())
+
+    s1, s2, s3 = st.columns(3)
+    s1.markdown(info_box("Perlu Konfirmasi", str(open_count), "Item yang masih menunggu pengecekan atau klarifikasi.", "yellow"), unsafe_allow_html=True)
+    s2.markdown(info_box("Sedang Diproses", str(progress_count), "Item yang sudah punya tindak lanjut aktif.", "blue"), unsafe_allow_html=True)
+    s3.markdown(info_box("Selesai", str(done_count), "Item yang sudah selesai ditutup atau dikonfirmasi.", "green"), unsafe_allow_html=True)
+
+    st.markdown(f"**{title}**")
+    st.markdown(
+        """
+        <div style='display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 10px'>
+            <span class='data-tag' style='background:#FDEBD0;color:#AF601A'>Belum Dicek</span>
+            <span class='data-tag' style='background:#FCF3CF;color:#9A7D0A'>Perlu Konfirmasi</span>
+            <span class='data-tag' style='background:#D6EAF8;color:#1A5276'>Sedang Diproses</span>
+            <span class='data-tag' style='background:#E8DAEF;color:#6C3483'>Menunggu Dokumen</span>
+            <span class='data-tag' style='background:#D5F5E3;color:#1E8449'>Selesai</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.caption("Kolom `Status` dan `Catatan Update` bisa diedit langsung. Perubahan akan tersimpan otomatis.")
+    edited_df = st.data_editor(
+        editor_df,
+        use_container_width=True,
+        hide_index=True,
+        height=height,
+        column_order=["Kategori", "Item", "Isu", "Status", "Catatan", "Update Terakhir"],
+        disabled=["Action_Key", "Kategori", "Item", "Isu", "Update Terakhir"],
+        column_config={
+            "Status": st.column_config.SelectboxColumn(
+                "Status",
+                options=[ACTION_STATUS_LABELS[status] for status in ACTION_STATUS_OPTIONS],
+                required=True,
+                width="medium",
+            ),
+            "Catatan": st.column_config.TextColumn("Catatan Update", width="large"),
+            "Update Terakhir": st.column_config.TextColumn("Update Terakhir", width="medium"),
+        },
+        key=f"action_editor_{section_key}_{str(file_name).replace(' ', '_')}",
+    )
+
+    compare_cols = ["Status", "Catatan"]
+    original_compare = editor_df[compare_cols].fillna("").astype(str).reset_index(drop=True)
+    edited_compare = edited_df[compare_cols].fillna("").astype(str).reset_index(drop=True)
+    if not original_compare.equals(edited_compare):
+        save_action_editor(file_name, edited_df)
+        if hasattr(st, "toast"):
+            st.toast("Perubahan tersimpan otomatis")
+        st.rerun()
+
+
+def prepare_division_table(data, columns, rename_map):
+    if data.empty:
+        return data
+    show = data[columns].copy().rename(columns=rename_map)
+    for col in ["Budget", "Actual", "Harga Jual", "Selisih Budget", "Nilai Budget", "Nilai Actual"]:
+        if col in show.columns:
+            show[col] = show[col].apply(format_idr)
+    if "Margin %" in show.columns:
+            show["Margin %"] = show["Margin %"].apply(lambda x: "-" if x is None or __import__("pandas").isna(x) else f"{x:.1f}%")
+    return show
+
+
+def ensure_division_insight_columns(data):
+    pd = __import__("pandas")
+    base = data.copy()
+
+    if "Status_Budget_Bersih" in base.columns:
+        budget_status = base["Status_Budget_Bersih"].fillna("").astype(str).str.strip()
+    elif "Status_Budget" in base.columns:
+        budget_status = base["Status_Budget"].fillna("").astype(str).str.strip()
+    else:
+        budget_status = pd.Series("", index=base.index, dtype="object")
+
+    budget_status = budget_status.where(
+        budget_status.ne(""),
+        pd.Series(
+            [
+                "Defisit dari Budget" if sb < 0 else "Surplus dari Budget"
+                for sb in (base["Ext_BP"].fillna(0) - base["Ext_Actual"].fillna(0))
+            ],
+            index=base.index,
+            dtype="object",
+        ),
+    )
+    base["Status_Budget_Insight"] = budget_status
+
+    if "Insight_Kondisi" not in base.columns:
+        base["Insight_Kondisi"] = ""
+    insight = base["Insight_Kondisi"].fillna("").astype(str).str.strip()
+
+    material_zero = (
+        base["Jenis"].fillna("").astype(str).str.strip().eq("Material")
+        & base["Ext_BP"].fillna(0).gt(0)
+        & base["Ext_Actual"].fillna(0).eq(0)
+    )
+    jasa_zero = (
+        base["Jenis"].fillna("").astype(str).str.strip().eq("Jasa")
+        & base["Ext_BP"].fillna(0).gt(0)
+        & base["Ext_Actual"].fillna(0).eq(0)
+    )
+    unbudgeted = (
+        base["Ext_BP"].fillna(0).eq(0)
+        & base["Ext_Unit_Price"].fillna(0).eq(0)
+        & base["Ext_Actual"].fillna(0).gt(0)
+    )
+
+    insight = insight.where(~material_zero | insight.ne(""), "Material Actual 0")
+    insight = insight.where(~jasa_zero | insight.ne(""), "Jasa Actual 0")
+    insight = insight.where(~unbudgeted | insight.ne(""), "Unbudgeted Cost")
+    base["Insight_Kondisi"] = insight
+
+    if "Insight_Tindak_Lanjut" not in base.columns:
+        base["Insight_Tindak_Lanjut"] = "Review sesuai status budget dan catatan proyek."
+
+    return base
+
+
+def render_division_insights(df_all, metrics):
+    base = ensure_division_insight_columns(df_all)
+    if base.empty:
+        return
+
+    base["Kategori_Tampil"] = get_display_category(base)
+    finance_base = base[~base["Is_Scope"]].copy() if "Is_Scope" in base.columns else base.copy()
+    file_name = st.session_state.get("file_name", "Project")
+
+    finance_rows = finance_base[
+        (finance_base["Status_Budget_Insight"] == "Defisit dari Budget")
+        | (finance_base["Insight_Kondisi"] == "Unbudgeted Cost")
+    ].copy().sort_values(["Ext_Actual", "Ext_BP"], ascending=False).head(12)
+
+    accounting_rows = finance_base[
+        finance_base["Insight_Kondisi"].isin(["Material Actual 0", "Jasa Actual 0", "Unbudgeted Cost"])
+    ].copy().sort_values(["Ext_Actual", "Ext_BP"], ascending=False).head(15)
+
+    project_rows = finance_base[
+        (finance_base["Ket"] == "STOP")
+        | (finance_base["Insight_Kondisi"] == "Jasa Actual 0")
+        | (finance_base["Status_Budget_Insight"] == "Defisit dari Budget")
+    ].copy().sort_values(["Ket", "Ext_Actual", "Ext_BP"], ascending=[True, False, False]).head(15)
+
+    procurement_rows = finance_base[
+        (finance_base["Jenis"] == "Material")
+        & (
+            (finance_base["Status_Budget_Insight"] == "Defisit dari Budget")
+            | (finance_base["Potential_Source"] == "Possible Stock / Internal")
+            | (finance_base["Ket"] == "STOP")
+        )
+    ].copy().sort_values(["Ext_Actual", "Ext_BP"], ascending=False).head(15)
+
+    margin_rows = build_margin_table(finance_base).copy()
+    margin_rows["Kategori_Tampil"] = get_display_category(margin_rows)
+    low_margin_rows = margin_rows.sort_values("Margin_Pct", ascending=True).head(12)
+    if not low_margin_rows.empty:
+        low_margin_rows = low_margin_rows.copy()
+        low_margin_rows["Insight_Kondisi"] = low_margin_rows["Margin_Pct"].apply(
+            lambda x: "Margin tipis / review pricing" if x == x and x < 15 else "Margin sehat"
+        )
+
+    action_summary = summarize_action_board(
+        file_name,
+        [
+            (finance_rows, "Cost Control / Finance", "Review budget vs actual"),
+            (accounting_rows, "Accounting / Admin Dokumen", "Verifikasi pencatatan"),
+            (project_rows, "Project / Site Control", "Konfirmasi progres lapangan"),
+            (procurement_rows, "Procurement / Vendor", "Cek vendor, stok, atau pembelian"),
+            (low_margin_rows, "Estimator / Pricing", "Review pricing dan scope"),
+        ],
+    )
+
+    section_title("Action Board", "teal")
+    st.caption(
+        "Bagian ini berfungsi sebagai papan tindak lanjut operasional. Nama kelompok dibuat generik agar tetap dapat digunakan lintas fungsi, dan status dapat diperbarui langsung sesuai perkembangan terbaru."
+    )
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.markdown(kpi("Total Action Item", str(action_summary["total"]), "Item tindak lanjut aktif di Action Board", "blue"), unsafe_allow_html=True)
+    k2.markdown(kpi("Perlu Konfirmasi", str(action_summary["open"]), "Belum dicek atau masih butuh klarifikasi", "yellow"), unsafe_allow_html=True)
+    k3.markdown(kpi("Sedang Diproses", str(action_summary["progress"]), "Sudah ada aksi berjalan", "teal"), unsafe_allow_html=True)
+    k4.markdown(kpi("Selesai", str(action_summary["done"]), f"Progress selesai {action_summary['completion_pct']:.1f}%", "green"), unsafe_allow_html=True)
+    k5.markdown(kpi("Update Terakhir", str(action_summary["latest_update"]), f"{action_summary['waiting']} item menunggu dokumen", "purple"), unsafe_allow_html=True)
+
+    tab_fin, tab_acc, tab_proj, tab_proc, tab_mkt = st.tabs(
+        ["Cost & Budget", "Pencatatan", "Eksekusi", "Pembelian", "Pricing"]
+    )
+
+    with tab_fin:
+        fin1, fin2 = st.columns(2)
+        fin1.markdown(
+            info_box(
+                "Net Budget Gap",
+                format_idr(metrics["budget_gap"]),
+                "Selisih total budget terhadap actual.",
+                "green" if metrics["budget_gap"] >= 0 else "red",
+            ),
+            unsafe_allow_html=True,
+        )
+        fin2.markdown(
+            info_box(
+                "Unbudgeted Cost",
+                format_idr(metrics["unplanned_df"]["Ext_Actual"].sum()),
+                "Biaya aktual tanpa budget rinci.",
+                "orange",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_action_editor(
+            "cost_budget",
+            "Daftar item yang perlu konfirmasi budget atau biaya tambahan",
+            file_name,
+            finance_rows,
+            "Cost Control / Finance",
+            "Review budget vs actual",
+            height=320,
+        )
+
+    with tab_acc:
+        acc1, acc2 = st.columns(2)
+        acc1.markdown(
+            info_box(
+                "Jasa Actual 0",
+                str(int((finance_base["Insight_Kondisi"] == "Jasa Actual 0").sum())),
+                "Perlu cek progres kerja atau invoice.",
+                "teal",
+            ),
+            unsafe_allow_html=True,
+        )
+        acc2.markdown(
+            info_box(
+                "Biaya Perlu Klarifikasi",
+                str(int((finance_base["Insight_Kondisi"] == "Unbudgeted Cost").sum())),
+                "Actual muncul tanpa budget / unit price.",
+                "orange",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_action_editor(
+            "pencatatan",
+            "Daftar item yang perlu verifikasi pencatatan, realisasi, atau invoice",
+            file_name,
+            accounting_rows,
+            "Accounting / Admin Dokumen",
+            "Verifikasi pencatatan",
+            height=340,
+        )
+
+    with tab_proj:
+        pr1, pr2 = st.columns(2)
+        pr1.markdown(
+            info_box(
+                "STOP Exposure",
+                format_idr(metrics["stop_df"]["Ext_Actual"].sum()),
+                "Biaya yang sudah keluar pada item STOP.",
+                "red",
+            ),
+            unsafe_allow_html=True,
+        )
+        pr2.markdown(
+            info_box(
+                "Pending Service Budget",
+                format_idr(metrics["pending_service_df"]["Ext_BP"].sum()),
+                "Budget jasa yang belum berubah menjadi actual.",
+                "yellow",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_action_editor(
+            "eksekusi",
+            "Daftar item yang perlu ditindaklanjuti oleh tim eksekusi / proyek",
+            file_name,
+            project_rows,
+            "Project / Site Control",
+            "Konfirmasi progres lapangan",
+            height=340,
+        )
+
+    with tab_proc:
+        pc1, pc2 = st.columns(2)
+        pc1.markdown(
+            info_box(
+                "Material Actual 0",
+                str(int((finance_base["Insight_Kondisi"] == "Material Actual 0").sum())),
+                "Potensi stok existing atau actual belum dicatat.",
+                "yellow",
+            ),
+            unsafe_allow_html=True,
+        )
+        pc2.markdown(
+            info_box(
+                "Material STOP / Defisit",
+                str(int(len(procurement_rows))),
+                "Item material yang perlu negosiasi / verifikasi.",
+                "orange",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_action_editor(
+            "pembelian",
+            "Daftar item material yang perlu review vendor, stok, atau pembelian",
+            file_name,
+            procurement_rows,
+            "Procurement / Vendor",
+            "Cek vendor, stok, atau pembelian",
+            height=340,
+        )
+
+    with tab_mkt:
+        mk1, mk2 = st.columns(2)
+        mk1.markdown(
+            info_box(
+                "Margin Project",
+                f"{metrics['margin_pct']:.1f}%",
+                "Dipakai sebagai pelajaran pricing project berikutnya.",
+                "green" if metrics["margin_pct"] >= 15 else "orange",
+            ),
+            unsafe_allow_html=True,
+        )
+        mk2.markdown(
+            info_box(
+                "Catatan Scope",
+                "Masih dari costing",
+                "Baca tab ini sebagai pelajaran pricing dan scope control, bukan market insight penuh.",
+                "blue",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_action_editor(
+            "pricing",
+            "Daftar item untuk pembelajaran pricing atau review scope berikutnya",
+            file_name,
+            low_margin_rows,
+            "Estimator / Pricing",
+            "Review pricing dan scope",
+            height=320,
+        )
 
 
 def render_tab_insight(file_name, df, df_all, metrics):
@@ -1001,6 +1782,7 @@ def render_tab_insight(file_name, df, df_all, metrics):
     recommendations = build_action_recommendations()
     quality_checks, quality_score = build_data_quality_checks(df_all)
     priority_df = build_priority_table(df)
+    package_meta = build_package_meta(df_all)
 
     section_title("Insight Utama dari Dataset", "purple")
     cols = st.columns(3)
@@ -1011,16 +1793,7 @@ def render_tab_insight(file_name, df, df_all, metrics):
                 unsafe_allow_html=True,
             )
 
-    section_title("Ringkasan yang Bisa Dibawa ke Atasan", "teal")
-    summary_text = build_executive_summary(file_name, df, metrics)
-    st.markdown(
-        alert_box(
-            "Bagian ini merangkum hal paling penting agar hasil kerja Anda tidak hanya berhenti di dashboard, tetapi bisa dipakai sebagai bahan diskusi dengan finance manager, accounting, procurement, dan project control.",
-            "info",
-        ),
-        unsafe_allow_html=True,
-    )
-    st.text_area("Executive Summary", summary_text, height=260)
+    render_division_insights(df_all, metrics)
 
     if dataset_notes:
         section_title("Insight Spesifik Proyek", "purple")
@@ -1032,33 +1805,11 @@ def render_tab_insight(file_name, df, df_all, metrics):
                     unsafe_allow_html=True,
                 )
 
-    section_title("Makna Kondisi Material / Jasa / Unplanned Cost", "teal")
-    st.markdown(
-        """
-        <div class='status-card' style='border-left-color:#B7950B'>
-            <h4>Material dengan Budget Tersedia tetapi Actual Masih 0</h4>
-            <p>
-                Kondisi ini dapat mengindikasikan bahwa kebutuhan material belum direalisasikan melalui pembelian baru.
-                Kemungkinan penyebabnya adalah pemakaian stok existing, proses procurement belum selesai, atau pencatatan actual belum dilakukan.
-            </p>
-        </div>
-        <div class='status-card' style='border-left-color:#0E6655'>
-            <h4>Jasa dengan Budget Tersedia tetapi Actual Masih 0</h4>
-            <p>
-                Kondisi ini menunjukkan biaya jasa belum terealisasi atau belum tercatat.
-                Bisa berarti pekerjaan belum dilaksanakan, masih ditunda, invoice vendor belum masuk, atau masih perlu verifikasi dengan tim lapangan / proyek.
-            </p>
-        </div>
-        <div class='status-card' style='border-left-color:#B7540A'>
-            <h4>Item dengan Budget = 0 dan UP = 0 tetapi Ada Actual Cost</h4>
-            <p>
-                Kondisi ini mengindikasikan adanya biaya yang tidak direncanakan secara rinci sejak awal budgeting.
-                Umumnya masuk kategori unplanned cost, biaya tambahan, atau biaya miscellaneous yang perlu diverifikasi lebih lanjut.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    section_title("Aturan Baca Kondisi", "teal")
+    i1, i2, i3 = st.columns(3)
+    i1.markdown(info_box("Material Actual 0", "Cek stok / procurement", "Bisa berarti memakai stok existing atau actual belum tercatat.", "yellow"), unsafe_allow_html=True)
+    i2.markdown(info_box("Jasa Actual 0", "Cek progres / invoice", "Biasanya berarti pekerjaan belum jalan atau invoice belum masuk.", "teal"), unsafe_allow_html=True)
+    i3.markdown(info_box("Budget 0 tapi ada Actual", "Unbudgeted Cost", "Perlu konfirmasi apakah ini biaya tambahan atau salah alokasi.", "orange"), unsafe_allow_html=True)
 
     section_title("Data Quality Check", "yellow")
     qc_cols = st.columns(4)
@@ -1066,88 +1817,48 @@ def render_tab_insight(file_name, df, df_all, metrics):
     qc_cols[1].markdown(info_box("Deskripsi Kosong", str(next((c["value"] for c in quality_checks if c["label"] == "Deskripsi kosong"), 0)), "Baris tanpa deskripsi membuat follow-up item menjadi sulit.", "yellow"), unsafe_allow_html=True)
     qc_cols[2].markdown(info_box("Actual Ada, UP Nol", str(next((c["value"] for c in quality_checks if c["label"] == "Actual ada, UP nol"), 0)), "Ini biasanya mengarah ke unplanned cost atau biaya internal.", "orange"), unsafe_allow_html=True)
     qc_cols[3].markdown(info_box("Duplikasi Potensial", str(next((c["value"] for c in quality_checks if c["label"] == "Baris potensial duplikat"), 0)), "Cek item yang terlihat sama agar angka tidak double count.", "red"), unsafe_allow_html=True)
-
-    quality_table = {
-        "Pemeriksaan": [c["label"] for c in quality_checks],
-        "Jumlah": [c["value"] for c in quality_checks],
-        "Status": [c["status"].upper() for c in quality_checks],
-        "Catatan": [c["detail"] for c in quality_checks],
-    }
-    st.dataframe(quality_table, use_container_width=True, hide_index=True)
-
-    section_title("Tindak Lanjut yang Disarankan", "red")
-    rec_cols = st.columns(2)
-    for idx, recommendation in enumerate(recommendations):
-        with rec_cols[idx % 2]:
-            st.markdown(
-                info_box(recommendation["title"], recommendation["action"], recommendation["detail"], recommendation["tone"]),
-                unsafe_allow_html=True,
-            )
-
-    section_title("Daftar Prioritas Follow-up", "orange")
-    if not priority_df.empty:
-        priority_show = priority_df[
-            [
-                c
-                for c in [
-                    "Deskripsi",
-                    "Kategori",
-                    "Jenis",
-                    "Ket",
-                    "Ext_BP",
-                    "Ext_Actual",
-                    "Priority_Level",
-                    "Priority_Score",
-                    "Priority_Reason",
-                    "Recommended_Owner",
-                ]
-                if c in priority_df.columns
-            ]
-        ].head(30).rename(
-            columns={
-                "Deskripsi": "Item",
-                "Kategori": "Kategori",
-                "Jenis": "Jenis",
-                "Ket": "KET",
-                "Ext_BP": "Budget",
-                "Ext_Actual": "Actual",
-                "Priority_Level": "Prioritas",
-                "Priority_Score": "Skor",
-                "Priority_Reason": "Alasan",
-                "Recommended_Owner": "PIC Rekomendasi",
-            }
-        )
-        if "Budget" in priority_show.columns:
-            priority_show["Budget"] = priority_show["Budget"].apply(format_idr)
-        if "Actual" in priority_show.columns:
-            priority_show["Actual"] = priority_show["Actual"].apply(format_idr)
-        st.dataframe(priority_show, use_container_width=True, hide_index=True, height=460)
+    with st.expander("Lihat detail data quality"):
+        quality_table = {
+            "Pemeriksaan": [c["label"] for c in quality_checks],
+            "Jumlah": [c["value"] for c in quality_checks],
+            "Status": [c["status"].upper() for c in quality_checks],
+            "Catatan": [c["detail"] for c in quality_checks],
+        }
+        st.dataframe(quality_table, use_container_width=True, hide_index=True)
 
     section_title("Biaya Tak Direncanakan dan Status STOP", "red")
     left, right = st.columns(2)
     with left:
-        unplanned_summary = metrics["unplanned_df"].groupby("Kategori").agg(Item=("Deskripsi", "count"), Actual=("Ext_Actual", "sum")).reset_index()
+        unplanned_source = metrics["unplanned_df"].copy()
+        if not unplanned_source.empty:
+            unplanned_source["Kategori_Tampil"] = get_display_category(unplanned_source)
+        unplanned_summary = unplanned_source.groupby("Kategori_Tampil").agg(Item=("Deskripsi", "count"), Actual=("Ext_Actual", "sum")).reset_index() if not unplanned_source.empty else __import__("pandas").DataFrame()
         if not unplanned_summary.empty:
             fig_unplanned = go.Figure(
                 go.Bar(
                     x=unplanned_summary["Actual"] / IDR_M,
-                    y=unplanned_summary["Kategori"],
+                    y=unplanned_summary["Kategori_Tampil"],
                     orientation="h",
                     marker_color="#E67E22",
                     text=unplanned_summary["Actual"].apply(format_idr),
                     textposition="outside",
+                    textfont=dict(size=12, color="#1C2833"),
+                    cliponaxis=False,
                 )
             )
-            fig_unplanned.update_layout(**LAYOUT_BASE, height=340, xaxis=dict(**AX, title="Actual (Juta Rupiah)"), yaxis=dict(**AX, title="Kategori"), margin=dict(t=20, b=20, l=10, r=90))
+            fig_unplanned.update_layout(**LAYOUT_BASE, height=340, uniformtext_minsize=11, uniformtext_mode="show", xaxis=dict(**AX, title="Actual (Juta Rupiah)"), yaxis=dict(**AX, title="Kategori"), margin=dict(t=24, b=20, l=10, r=115))
             st.plotly_chart(fig_unplanned, use_container_width=True)
     with right:
         stop_show = metrics["stop_df"][metrics["stop_df"]["Ext_Actual"] > 0].head(15).copy()
         if not stop_show.empty:
-            stop_show["Label"] = stop_show.apply(lambda row: short_label(row["Deskripsi"], row["Kategori"], row["Tipe_Item"], 32), axis=1)
+            stop_show["Label"] = stop_show.apply(
+                lambda row: short_label(format_package_item_label(row, package_meta), row["Kategori"], row["Tipe_Item"], 44),
+                axis=1,
+            )
             fig_stop = go.Figure()
             fig_stop.add_bar(x=stop_show["Label"], y=stop_show["Ext_BP"] / IDR_M, name="Budget", marker_color="#AED6F1")
             fig_stop.add_bar(x=stop_show["Label"], y=stop_show["Ext_Actual"] / IDR_M, name="Actual", marker_color="#E74C3C")
-            fig_stop.update_layout(**LAYOUT_BASE, barmode="group", height=340, yaxis=dict(**AX, title="Juta Rupiah"), xaxis={**AX, "tickangle": -20}, legend=LEGEND_STYLE, margin=dict(t=40, b=30, l=10, r=10))
+            fig_stop.update_layout(**LAYOUT_BASE, barmode="group", height=340, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), xaxis={**AX, "tickangle": -20}, legend=LEGEND_STYLE, margin=dict(t=72, b=35, l=10, r=20))
             st.plotly_chart(fig_stop, use_container_width=True)
 
 
@@ -1213,14 +1924,14 @@ def render_tab_material_vs_jasa(df):
             ("Harga Jual", "Sales", "#A9DFBF"),
         ]:
             fig_bar.add_bar(x=type_summary["Jenis"], y=type_summary[column] / IDR_M, name=name, marker_color=color)
-        fig_bar.update_layout(**LAYOUT_BASE, barmode="group", height=360, yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
+        fig_bar.update_layout(**LAYOUT_BASE, barmode="group", height=360, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=72, b=20, l=10, r=20))
         st.plotly_chart(fig_bar, use_container_width=True)
     with right:
         section_title("Margin % dan Utilization %", "orange")
         fig_mix = make_subplots(specs=[[{"secondary_y": True}]])
         fig_mix.add_bar(x=type_summary["Jenis"], y=type_summary["Margin_Pct"], name="Margin %", marker_color=["#1A5276", "#B7540A"][: len(type_summary)])
         fig_mix.add_scatter(x=type_summary["Jenis"], y=type_summary["Utilization"], name="Utilization %", mode="markers+text", marker=dict(size=16, color="#E67E22"), text=type_summary["Utilization"].apply(lambda x: f"{x:.1f}%"), textposition="top center", secondary_y=True)
-        fig_mix.update_layout(**LAYOUT_BASE, height=360, legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
+        fig_mix.update_layout(**LAYOUT_BASE, height=360, uniformtext_minsize=11, uniformtext_mode="show", legend=LEGEND_STYLE, margin=dict(t=72, b=20, l=10, r=20))
         fig_mix.update_yaxes(title_text="Margin %", secondary_y=False)
         fig_mix.update_yaxes(title_text="Utilization %", secondary_y=True)
         st.plotly_chart(fig_mix, use_container_width=True)
@@ -1243,6 +1954,7 @@ def render_tab_material_vs_jasa(df):
             ),
             textposition="outside",
             textfont=dict(size=12, color="#1C2833"),
+            cliponaxis=False,
         )
     )
     variance_chart.add_hline(y=0, line_color="#566573", line_width=1.5, line_dash="dot")
@@ -1251,7 +1963,7 @@ def render_tab_material_vs_jasa(df):
         height=360,
         yaxis=dict(**AX, title="Selisih Budget (Juta Rupiah)"),
         xaxis=dict(**AX, title="Jenis"),
-        margin=dict(t=40, b=20, l=10, r=10),
+        margin=dict(t=50, b=20, l=10, r=70),
     )
     st.plotly_chart(variance_chart, use_container_width=True)
 
@@ -1335,9 +2047,11 @@ def render_tab_po(df, po_data):
                     marker_color="#1A5276",
                     text=supplier_summary["Total"].apply(format_idr),
                     textposition="outside",
+                    textfont=dict(size=12, color="#1C2833"),
+                    cliponaxis=False,
                 )
             )
-            fig_supplier.update_layout(**LAYOUT_BASE, height=max(320, len(supplier_summary) * 42 + 80), xaxis=dict(**AX, title="Juta Rupiah"), yaxis=dict(**AX, title="Supplier"), margin=dict(t=20, b=20, l=10, r=100))
+            fig_supplier.update_layout(**LAYOUT_BASE, height=max(320, len(supplier_summary) * 42 + 80), uniformtext_minsize=11, uniformtext_mode="show", xaxis=dict(**AX, title="Juta Rupiah"), yaxis=dict(**AX, title="Supplier"), margin=dict(t=24, b=20, l=10, r=115))
             st.plotly_chart(fig_supplier, use_container_width=True)
 
     with right:
@@ -1353,9 +2067,11 @@ def render_tab_po(df, po_data):
                     marker_color="#0E6655",
                     text=month_summary["Total"].apply(format_idr),
                     textposition="outside",
+                    textfont=dict(size=12, color="#1C2833"),
+                    cliponaxis=False,
                 )
             )
-            fig_month.update_layout(**LAYOUT_BASE, height=320, yaxis=dict(**AX, title="Juta Rupiah"), xaxis=dict(**AX, title="Bulan PO"), margin=dict(t=20, b=20, l=10, r=60))
+            fig_month.update_layout(**LAYOUT_BASE, height=320, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), xaxis=dict(**AX, title="Bulan PO"), margin=dict(t=24, b=20, l=10, r=80))
             st.plotly_chart(fig_month, use_container_width=True)
 
     section_title("Ringkasan Dokumen PO/SPK", "blue")
@@ -1397,11 +2113,12 @@ def render_tab_po(df, po_data):
 
 
 def render_tab_lvp(df_all, df_scope):
-    section_title("Paket LVP", "purple")
+    lvp_label = get_category_display_name("LVP")
+    section_title(lvp_label, "purple")
     lvp_parent = build_lvp_parent(df_all)
     if lvp_parent.empty:
         st.markdown(
-            alert_box("Dataset aktif tidak memiliki kategori LVP. Tab ini hanya tampil untuk proyek yang memiliki paket panel LVP.", "info"),
+            alert_box(f"Dataset aktif tidak memiliki kategori {lvp_label}. Tab ini hanya tampil untuk proyek yang memiliki paket panel tersebut.", "info"),
             unsafe_allow_html=True,
         )
         return
@@ -1416,12 +2133,12 @@ def render_tab_lvp(df_all, df_scope):
 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.markdown(
-        kpi("Budget Paket LVP", format_idr(lvp_budget), "Nilai rencana paket", "purple"),
+        kpi(f"Budget {lvp_label}", format_idr(lvp_budget), "Nilai rencana paket", "purple"),
         unsafe_allow_html=True,
     )
     c2.markdown(
         kpi(
-            "Actual Paket LVP",
+            f"Actual {lvp_label}",
             format_idr(lvp_actual),
             f"Utilization {lvp_util:.1f}% dari budget",
             "red" if lvp_util > 100 else "green",
@@ -1454,8 +2171,8 @@ def render_tab_lvp(df_all, df_scope):
     lvp_detail_count = len(lvp_parent) + len(df_scope)
     st.markdown(
         alert_box(
-            f"Paket LVP terdiri dari <b>{lvp_detail_count} rincian komponen paket</b>. "
-            "Nilai budget, actual, dan harga jual paket dicatat pada baris Panel LVP sebagai <b>baris pembawa nilai paket</b>, "
+            f"{lvp_label} terdiri dari <b>{lvp_detail_count} rincian komponen paket</b>. "
+            f"Nilai budget, actual, dan harga jual paket dicatat pada baris {lvp_label} sebagai <b>baris pembawa nilai paket</b>, "
             "sedangkan rincian komponen lainnya hanya menjelaskan isi paket dan <b>tidak dihitung sebagai biaya tambahan</b> agar tidak double count.",
             "info",
         ),
@@ -1467,11 +2184,11 @@ def render_tab_lvp(df_all, df_scope):
     fig.add_bar(x=lvp_parent["Label"], y=lvp_parent["Ext_BP"] / IDR_M, name="Budget", marker_color="#D9D2E9")
     fig.add_bar(x=lvp_parent["Label"], y=lvp_parent["Ext_Actual"] / IDR_M, name="Actual", marker_color="#7D3C98")
     fig.add_bar(x=lvp_parent["Label"], y=lvp_parent["Ext_Unit_Price"] / IDR_M, name="Harga Jual", marker_color="#B6D7A8")
-    fig.update_layout(**LAYOUT_BASE, barmode="group", height=340, yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=40, b=20, l=10, r=10))
+    fig.update_layout(**LAYOUT_BASE, barmode="group", height=340, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=72, b=20, l=10, r=20))
     st.plotly_chart(fig, use_container_width=True)
 
     if not df_scope.empty:
-        section_title(f"{lvp_detail_count} Rincian Komponen dalam Paket LVP", "purple")
+        section_title(f"{lvp_detail_count} Rincian Komponen dalam {lvp_label}", "purple")
         st.markdown(
             alert_box(
                 "Catatan pembacaan: jangan menyebut ini sebagai 1 induk + 9 komponen saat presentasi. "
@@ -1521,6 +2238,13 @@ def render_tab_lvp(df_all, df_scope):
 
 def render_tab_data(df, df_all, df_fin, file_name, show_scope):
     section_title("Data Lengkap")
+    st.markdown(
+        alert_box(
+            "Bagian ini menampilkan data proyek yang sudah disesuaikan untuk kebutuhan dashboard. Tabel utama dipakai untuk penelusuran detail item, sedangkan Riwayat Upload dipakai untuk melihat catatan file yang pernah diproses beserta ringkasan nilainya.",
+            "info",
+        ),
+        unsafe_allow_html=True,
+    )
     c1, c2, c3, c4 = st.columns([3, 1, 1, 1])
     with c1:
         keyword = st.text_input("Cari item", "", key="search_full")
@@ -1557,10 +2281,37 @@ def render_tab_data(df, df_all, df_fin, file_name, show_scope):
             mask = mask | base["Merk"].astype(str).str.contains(keyword, case=False, na=False)
         base = base[mask]
 
-    st.dataframe(style_table(base), use_container_width=True, height=580)
+    if "Kategori_Asli" in base.columns:
+        base = base.copy()
+        base["Kategori"] = get_display_category(base)
+
+    base_display = base.copy()
+    if "Status_Budget_Bersih" in base_display.columns:
+        base_display["Status_Budget"] = base_display["Status_Budget_Bersih"]
+    packaged_scope_mask = (
+        base_display["Is_Scope"].astype(bool)
+        & base_display["Tipe_Item"].astype(str).eq("Komponen Sepaket")
+    ) if {"Is_Scope", "Tipe_Item"}.issubset(base_display.columns) else None
+    if packaged_scope_mask is not None and packaged_scope_mask.any():
+        base_display.loc[packaged_scope_mask, "Status_Budget"] = "Surplus dari Budget"
+    st.dataframe(style_table(base_display), use_container_width=True, height=580)
     st.caption(f"{len(base)} baris ({(~base['Is_Scope']).sum()} item keuangan + {base['Is_Scope'].sum()} komponen sepaket)")
 
     section_title("Riwayat Upload", "teal")
+    st.markdown(
+        alert_box(
+            "Riwayat Upload menyimpan daftar file yang pernah diproses oleh dashboard beserta ringkasan jumlah baris, budget, actual, harga jual, dan margin pada saat file diunggah. Tombol muat ulang digunakan untuk membaca ulang data riwayat terbaru dari penyimpanan lokal, tanpa mengubah proyek yang sedang aktif dibuka.",
+            "info",
+        ),
+        unsafe_allow_html=True,
+    )
+    r1, r2 = st.columns([6, 1.2])
+    with r2:
+        if st.button("Refresh History", key="refresh_upload_history", use_container_width=True):
+            st.session_state["history_refreshed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            st.rerun()
+    refreshed_at = st.session_state.get("history_refreshed_at", "-")
+    st.caption(f"Pembaruan riwayat terakhir: {refreshed_at}")
     history_df = load_upload_history()
     if history_df.empty:
         st.markdown(alert_box("Belum ada riwayat upload yang tersimpan.", "info"), unsafe_allow_html=True)
@@ -1619,13 +2370,13 @@ def main():
             "Insight & Tindak Lanjut",
             "Material vs Jasa",
             "PO & Dokumen",
-            "Paket LVP",
+            get_category_display_name("LVP"),
             "Data Lengkap",
         ]
     )
 
     with tab1:
-        render_tab_finance(df, metrics)
+        render_tab_finance(df, df_all, metrics)
     with tab2:
         render_tab_management(file_name, df, df_all, df_scope, metrics)
     with tab3:
@@ -1642,6 +2393,6 @@ def main():
         render_tab_data(df, df_all, df_fin, file_name, show_scope)
 
     st.markdown(
-        "<div class='footer-note'>PT Kresna Karya Teknologi | Project Costing Dashboard | Powered by Starup Vision Technology Integrator</div>",
+        "<div class='footer-note'>PT Kresna Karya Teknologi | Powered by Starup Vision Technology Integrator</div>",
         unsafe_allow_html=True,
     )

@@ -61,6 +61,45 @@ def short_label(desc, category="", item_type="", max_len=38):
     return text[:max_len]
 
 
+def canonicalize_category(category):
+    text = str(category or "").strip()
+    upper = text.upper()
+    if upper.startswith("2 UNIT PANEL MVP"):
+        return "MVP"
+    if upper.startswith("2 UNIT PANEL LVP"):
+        return "LVP"
+    if upper == "PEKERJAAN JASA":
+        return "Pekerjaan Jasa"
+    if upper == "OTHERS":
+        return "Others"
+    return text or "General"
+
+
+def make_json_safe(value):
+    if isinstance(value, dict):
+        return {str(k): make_json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [make_json_safe(v) for v in value]
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating):
+        if pd.isna(value):
+            return None
+        return float(value)
+    if isinstance(value, np.bool_):
+        return bool(value)
+    if isinstance(value, np.ndarray):
+        return [make_json_safe(v) for v in value.tolist()]
+    if isinstance(value, (pd.Timestamp,)):
+        return value.isoformat()
+    try:
+        if pd.isna(value):
+            return None
+    except Exception:
+        pass
+    return value
+
+
 def normalize_dataframe(df):
     has_category = "Kategori" in df.columns
     has_jenis = "Jenis" in df.columns
@@ -95,6 +134,10 @@ def normalize_dataframe(df):
         df["Catatan"] = df["Catatan_PO"]
     if "Margin_%" in df.columns and "Margin_Pct" not in df.columns:
         df["Margin_Pct"] = df["Margin_%"]
+    if "Selisih_Budget_Bersih" in df.columns:
+        df["Selisih_Budget"] = pd.to_numeric(df["Selisih_Budget_Bersih"], errors="coerce")
+    if "Selisih_UP_Bersih" in df.columns:
+        df["Selisih_UP"] = pd.to_numeric(df["Selisih_UP_Bersih"], errors="coerce")
 
     if has_tipe_item:
         df["Tipe_Item"] = (
@@ -107,7 +150,7 @@ def normalize_dataframe(df):
                     "Item Sepaket — Induk LVP": "Item Sepaket",
                     "Item Sepaket â€” Induk LVP (1 of 10)": "Item Sepaket",
                     "Item Sepaket â€” Induk LVP": "Item Sepaket",
-                    "Komponen Sepaket (LVP)": "Komponen Sepaket",
+                    "Komponen Panel LVP": "Komponen Sepaket",
                 }
             )
         )
@@ -157,7 +200,12 @@ def normalize_dataframe(df):
     if not has_jenis:
         df["Jenis"] = np.where(df["Kategori"].isin(["Pekerjaan Jasa", "Others"]), "Jasa", "Material")
 
-    df["Kategori"] = df["Kategori"].fillna("General").astype(str).str.strip()
+    raw_category = df["Kategori"].fillna("General").astype(str).str.strip()
+    if "Kategori_Asli" not in df.columns:
+        df["Kategori_Asli"] = raw_category
+    else:
+        df["Kategori_Asli"] = df["Kategori_Asli"].fillna(raw_category).astype(str).str.strip()
+    df["Kategori"] = raw_category.map(canonicalize_category)
     df["Jenis"] = df["Jenis"].fillna("Material").astype(str).str.strip()
     df["Ket"] = df["Ket"].fillna("NAN").astype(str).str.strip().str.upper()
     df["Deskripsi"] = df["Deskripsi"].fillna("Item").astype(str).str.strip()
@@ -201,6 +249,16 @@ def normalize_dataframe(df):
         df["Klasifikasi"] = df.apply(classify, axis=1)
     else:
         df["Klasifikasi"] = df["Klasifikasi"].fillna("").astype(str).str.strip()
+
+    if "Status_Budget_Bersih" in df.columns:
+        budget_status = df["Status_Budget_Bersih"].fillna("").astype(str).str.strip()
+        df.loc[(df["Ext_BP"] == 0) & (df["Ext_Actual"] > 0), "Klasifikasi"] = "Overbudget (Unplanned)"
+        df.loc[(df["Ext_BP"] > 0) & (df["Ext_Actual"] == 0) & (df["Ket"] != "STOP"), "Klasifikasi"] = "Belum Terealisasi"
+        df.loc[budget_status.eq("Defisit dari Budget"), "Klasifikasi"] = "Overbudget"
+        df.loc[
+            budget_status.eq("Surplus dari Budget") & (df["Ext_BP"] > 0) & (df["Ext_Actual"] > 0),
+            "Klasifikasi",
+        ] = "Saving / Surplus"
 
     if not has_tipe_item:
         section_header = df["Deskripsi"].astype(str).str.upper().isin(
@@ -294,7 +352,9 @@ def normalize_dataframe(df):
 def load_file(file_bytes):
     workbook = pd.ExcelFile(BytesIO(file_bytes))
     sheet_name = workbook.sheet_names[0]
-    if "Cleaned Data" in workbook.sheet_names:
+    if "Dataset_Bersih" in workbook.sheet_names:
+        sheet_name = "Dataset_Bersih"
+    elif "Cleaned Data" in workbook.sheet_names:
         sheet_name = "Cleaned Data"
     elif "Costing" in workbook.sheet_names:
         sheet_name = "Costing"
@@ -473,7 +533,12 @@ def build_po_validation(costing_df, po_df):
 def apply_filters(df_fin, category, classifications, ket):
     data = df_fin.copy()
     if category != "Semua":
-        data = data[data["Kategori"] == category]
+        raw_category = (
+            data["Kategori_Asli"].fillna("").astype(str).str.strip()
+            if "Kategori_Asli" in data.columns
+            else pd.Series([""] * len(data), index=data.index)
+        )
+        data = data[(data["Kategori"] == category) | raw_category.eq(str(category).strip())]
     if classifications:
         data = data[data["Klasifikasi"].isin(classifications)]
     if ket != "Semua":
@@ -536,6 +601,15 @@ def style_table(df):
 
 
 def compute_metrics(df, df_scope):
+    all_df = pd.concat([df.copy(), df_scope.copy()], ignore_index=True, sort=False)
+    budget_status = (
+        all_df["Status_Budget_Bersih"].fillna("").astype(str).str.strip()
+        if "Status_Budget_Bersih" in all_df.columns
+        else pd.Series([""] * len(all_df), index=all_df.index)
+    )
+    selisih_budget_all = pd.to_numeric(all_df.get("Selisih_Budget", all_df["Ext_BP"] - all_df["Ext_Actual"]), errors="coerce").fillna(0)
+    selisih_budget_fin = pd.to_numeric(df.get("Selisih_Budget", df["Ext_BP"] - df["Ext_Actual"]), errors="coerce").fillna(0)
+
     total_bp = df["Ext_BP"].sum()
     total_act = df["Ext_Actual"].sum()
     total_up = df["Ext_Unit_Price"].sum()
@@ -548,10 +622,14 @@ def compute_metrics(df, df_scope):
     pending_service_df = pending_df[pending_df["Jenis"] == "Jasa"].copy()
     material_zero_df = df[(df["Jenis"] == "Material") & (df["Ext_BP"] > 0) & (df["Ext_Actual"] == 0)].copy()
     stock_review_df = df[df["Potential_Source"] == "Possible Stock / Internal"].copy()
-    stop_df = df[df["Ket"] == "STOP"].copy()
-    unplanned_df = df[(df["Ext_BP"] == 0) & (df["Ext_Actual"] > 0)].copy()
-    overbudget_df = df[df["Potential_Source"] == "Over Budget"].copy()
-    saving_df = df[df["Potential_Source"] == "Realized Under Budget"].copy()
+    stop_df = all_df[all_df["Ket"] == "STOP"].copy()
+    unplanned_df = all_df[(all_df["Ext_BP"] == 0) & (all_df["Ext_Actual"] > 0)].copy()
+    overbudget_mask = ((all_df["Ext_BP"] > 0) & (selisih_budget_all < 0)) | (
+        budget_status.eq("Defisit dari Budget") & (all_df["Ext_BP"] > 0)
+    )
+    overbudget_df = all_df[overbudget_mask].copy()
+    saving_mask = ((df["Ext_BP"] > 0) & (df["Ext_Actual"] > 0) & (selisih_budget_fin > 0))
+    saving_df = df[saving_mask].copy()
     follow_up_df = df[df["Potential_Saving_Flag"].isin(["No Saving", "Additional Cost", "Potential Saving Review"])].copy()
 
     return {
@@ -573,11 +651,11 @@ def compute_metrics(df, df_scope):
         "follow_up_df": follow_up_df,
         "lvp_components": df_scope.copy(),
         "counts": {
-            "overbudget": int((df["Klasifikasi"] == "Overbudget").sum()),
-            "unplanned": int((df["Klasifikasi"] == "Overbudget (Unplanned)").sum()),
-            "saving": int((df["Klasifikasi"] == "Saving / Surplus").sum()),
-            "pending": int((df["Klasifikasi"] == "Belum Terealisasi").sum()),
-            "stop": int((df["Ket"] == "STOP").sum()),
+            "overbudget": int(overbudget_mask.sum()),
+            "unplanned": int(((all_df["Ext_BP"] == 0) & (all_df["Ext_Actual"] > 0)).sum()),
+            "saving": int(saving_mask.sum()),
+            "pending": int(((df["Ext_BP"] > 0) & (df["Ext_Actual"] == 0) & (df["Ket"] != "STOP")).sum()),
+            "stop": int((all_df["Ket"] == "STOP").sum()),
             "stock_review": int((df["Potential_Source"] == "Possible Stock / Internal").sum()),
         },
     }
@@ -635,8 +713,18 @@ def build_budget_variance_explanation(metrics):
 
 
 def build_category_summary(df):
+    data = df.copy()
+    if data.empty:
+        return data
+
+    if "Kategori_Asli" in data.columns:
+        raw_category = data["Kategori_Asli"].fillna("").astype(str).str.strip()
+        data["Kategori_Tampil"] = raw_category.where(raw_category.ne(""), data["Kategori"])
+    else:
+        data["Kategori_Tampil"] = data["Kategori"]
+
     summary = (
-        df.groupby("Kategori")
+        data.groupby(["Kategori", "Kategori_Tampil"])
         .agg(
             Budget=("Ext_BP", "sum"),
             Actual=("Ext_Actual", "sum"),
@@ -767,7 +855,7 @@ def build_project_insights(df, metrics):
             {
                 "title": "Kategori Terbesar",
                 "tone": "blue",
-                "value": top_budget["Kategori"],
+                "value": top_budget["Kategori_Tampil"],
                 "body": f"Kategori ini menyerap budget terbesar yaitu {format_idr(top_budget['Budget'])}. Fokus review biasanya dimulai dari area dengan nilai terbesar karena dampaknya paling material ke proyek.",
             }
         )
@@ -776,112 +864,57 @@ def build_project_insights(df, metrics):
 
 
 def build_dataset_specific_insights(file_name, df, metrics):
-    file_name_lower = str(file_name).lower()
     category_summary = build_category_summary(df)
     notes = []
 
     def add_note(title, value, body, tone):
         notes.append({"title": title, "value": value, "body": body, "tone": tone})
 
-    if "krebet" in file_name_lower:
+    if not category_summary.empty:
+        largest = category_summary.sort_values("Budget", ascending=False).iloc[0]
         add_note(
-            "Karakter Proyek Krebet",
-            "Margin masih positif",
+            "Kategori Dominan Proyek",
+            largest["Kategori_Tampil"],
             (
-                "Dataset Krebet menunjukkan proyek masih menghasilkan margin positif, "
-                "tetapi sumber risiko utama ada pada item STOP dan paket LVP yang actual-nya sudah besar."
+                f"Kategori dengan budget terbesar adalah {largest['Kategori_Tampil']} sebesar {format_idr(largest['Budget'])}. "
+                "Area ini biasanya menjadi sumber pengaruh terbesar terhadap hasil proyek."
             ),
-            "green" if metrics["margin_value"] >= 0 else "red",
+            "blue",
         )
 
-        lvp_row = category_summary[category_summary["Kategori"].eq("LVP")]
-        if not lvp_row.empty:
-            lvp_gap = float(lvp_row.iloc[0]["Budget_Gap"])
+        top_risk = category_summary.sort_values("Budget_Gap", ascending=True).iloc[0]
+        if float(top_risk["Budget_Gap"]) < 0:
             add_note(
-                "Fokus Krebet: Paket LVP",
-                format_idr(abs(lvp_gap)),
+                "Kategori Paling Berisiko",
+                top_risk["Kategori_Tampil"],
                 (
-                    "Kategori LVP menjadi area yang paling perlu diawasi. "
-                    + (
-                        "Biaya aktual pada LVP sudah melebihi budget dan perlu penjelasan rinci."
-                        if lvp_gap < 0
-                        else "LVP masih dalam posisi surplus terhadap budget."
-                    )
-                ),
-                "red" if lvp_gap < 0 else "blue",
-            )
-
-        pending_service_sales = metrics["pending_service_df"]["Ext_Unit_Price"].sum()
-        if pending_service_sales > 0:
-            add_note(
-                "Pendapatan Jasa Masih Tertahan",
-                format_idr(pending_service_sales),
-                (
-                    "Sebagian nilai jasa di Krebet belum berubah menjadi actual. "
-                    "Ini biasanya berarti progress lapangan, invoice vendor, atau pencatatan biaya masih tertunda."
-                ),
-                "teal",
-            )
-
-    elif "karawang" in file_name_lower:
-        add_note(
-            "Karakter Proyek Karawang",
-            "Cost pressure tinggi",
-            (
-                "Dataset Karawang cenderung menunjukkan tekanan biaya yang lebih tinggi. "
-                "Project masih punya margin terhadap harga jual, tetapi konsumsi cost terhadap budget sudah agresif."
-            ),
-            "orange" if metrics["budget_gap"] < 0 else "blue",
-        )
-
-        others_row = category_summary[category_summary["Kategori"].eq("Others")]
-        if not others_row.empty:
-            others_actual = float(others_row.iloc[0]["Actual"])
-            add_note(
-                "Others Menjadi Beban Internal",
-                format_idr(others_actual),
-                (
-                    "Kategori Others pada Karawang menyerap actual cost tanpa dukungan nilai jual ke klien. "
-                    "Ini penting untuk evaluasi indirect cost dan perbaikan RAB proyek berikutnya."
-                ),
-                "orange",
-            )
-
-        stop_actual = metrics["stop_df"]["Ext_Actual"].sum()
-        if stop_actual > 0:
-            add_note(
-                "Eksposur STOP Tinggi",
-                format_idr(stop_actual),
-                (
-                    "Banyak item berstatus STOP tetapi actual cost sudah keluar. "
-                    "Ini perlu diprioritaskan karena berisiko menjadi biaya hangus atau membutuhkan negosiasi lebih lanjut."
+                    f"Kategori ini saat ini defisit terhadap budget sebesar {format_idr(abs(top_risk['Budget_Gap']))}. "
+                    "Area ini layak jadi fokus review biaya berikutnya."
                 ),
                 "red",
             )
 
-    else:
-        if not category_summary.empty:
-            largest = category_summary.sort_values("Budget", ascending=False).iloc[0]
-            add_note(
-                "Kategori Dominan Proyek",
-                largest["Kategori"],
-                (
-                    f"Kategori dengan budget terbesar adalah {largest['Kategori']} sebesar {format_idr(largest['Budget'])}. "
-                    "Area ini biasanya menjadi sumber pengaruh terbesar terhadap hasil proyek."
-                ),
-                "blue",
-            )
+    if metrics["pending_df"]["Ext_BP"].sum() > 0:
+        add_note(
+            "Budget Belum Bergerak",
+            format_idr(metrics["pending_df"]["Ext_BP"].sum()),
+            (
+                "Masih ada budget yang belum berubah menjadi actual. "
+                "Ini perlu dibedakan apakah karena stok existing, invoice belum masuk, atau pekerjaan belum berjalan."
+            ),
+            "yellow",
+        )
 
-        if metrics["pending_df"]["Ext_BP"].sum() > 0:
-            add_note(
-                "Budget Belum Bergerak",
-                format_idr(metrics["pending_df"]["Ext_BP"].sum()),
-                (
-                    "Masih ada budget yang belum berubah menjadi actual. "
-                    "Ini perlu dibedakan apakah karena stok existing, invoice belum masuk, atau pekerjaan belum berjalan."
-                ),
-                "yellow",
-            )
+    if metrics["stop_df"]["Ext_Actual"].sum() > 0:
+        add_note(
+            "Eksposur STOP",
+            format_idr(metrics["stop_df"]["Ext_Actual"].sum()),
+            (
+                "Ada biaya yang sudah keluar pada item STOP. "
+                "Ini perlu diprioritaskan karena bisa menjadi biaya hangus atau membutuhkan tindak lanjut tambahan."
+            ),
+            "red",
+        )
 
     return notes[:3]
 
@@ -1038,7 +1071,7 @@ def build_project_profile(file_name, df, df_scope):
     top_risk_category = "-"
     if not category_summary.empty:
         category_summary["_risk_value"] = category_summary["Actual"].fillna(0) - category_summary["Budget"].fillna(0)
-        top_risk_category = category_summary.sort_values("_risk_value", ascending=False).iloc[0]["Kategori"]
+        top_risk_category = category_summary.sort_values("_risk_value", ascending=False).iloc[0]["Kategori_Tampil"]
 
     return {
         "Project": file_name,
@@ -1177,7 +1210,14 @@ def build_priority_table(df):
     data["Priority_Reason"] = ""
     data["Recommended_Owner"] = "Finance / Project Control"
 
-    over_mask = data["Potential_Source"].eq("Over Budget")
+    budget_status = (
+        data["Status_Budget_Bersih"].fillna("").astype(str).str.strip()
+        if "Status_Budget_Bersih" in data.columns
+        else pd.Series([""] * len(data), index=data.index)
+    )
+    over_mask = data["Potential_Source"].eq("Over Budget") | (
+        budget_status.eq("Defisit dari Budget") & (data["Ext_BP"] > 0)
+    )
     stop_mask = data["Ket"].eq("STOP")
     unplanned_mask = (data["Ext_BP"] == 0) & (data["Ext_Actual"] > 0)
     service_pending_mask = (data["Jenis"] == "Jasa") & (data["Ext_BP"] > 0) & (data["Ext_Actual"] == 0) & (data["Ket"] != "STOP")
@@ -1197,7 +1237,7 @@ def build_priority_table(df):
         reasons = []
         if row["Ket"] == "STOP" and row["Ext_Actual"] > 0:
             reasons.append("biaya sudah keluar tetapi pekerjaan STOP")
-        if row["Potential_Source"] == "Over Budget":
+        if row["Potential_Source"] == "Over Budget" or str(row.get("Status_Budget_Bersih", "")).strip() == "Defisit dari Budget":
             reasons.append("actual melebihi budget")
         if row["Ext_BP"] == 0 and row["Ext_Actual"] > 0:
             reasons.append("ada biaya tak direncanakan")
@@ -1212,7 +1252,7 @@ def build_priority_table(df):
     def build_owner(row):
         if row["Ket"] == "STOP":
             return "Project Manager + Finance"
-        if row["Potential_Source"] == "Over Budget":
+        if row["Potential_Source"] == "Over Budget" or str(row.get("Status_Budget_Bersih", "")).strip() == "Defisit dari Budget":
             return "Project Control + Procurement"
         if row["Ext_BP"] == 0 and row["Ext_Actual"] > 0:
             return "Finance + Project Control"
@@ -1238,7 +1278,7 @@ def build_executive_summary(file_name, df, metrics):
     variance_info = build_budget_variance_explanation(metrics)
     top_category = "-"
     if not category_summary.empty:
-        top_category = category_summary.sort_values("Budget", ascending=False).iloc[0]["Kategori"]
+        top_category = category_summary.sort_values("Budget", ascending=False).iloc[0]["Kategori_Tampil"]
 
     lines = [
         f"Ringkasan Eksekutif - {file_name}",
@@ -1333,4 +1373,4 @@ def build_share_payload(file_name, df, metrics):
         ].fillna(0).to_dict(orient="records"),
         "executive_summary": build_executive_summary(file_name, df, metrics),
     }
-    return payload
+    return make_json_safe(payload)
