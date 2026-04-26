@@ -3,10 +3,10 @@ import hashlib
 import json
 import sqlite3
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import plotly.graph_objects as go
 import streamlit as st
-import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
 
 from dashboard_backend import (
@@ -67,6 +67,18 @@ ACTION_STATUS_LABELS = {
 DISPLAY_CATEGORY_NAMES = {
     "MVP": "2 Unit Panel MVP 6,6KV",
     "LVP": "2 Unit Panel LVP 65kA, 4Pole",
+}
+
+TIMEZONE_OPTIONS = {
+    "WIB (Asia/Jakarta)": "Asia/Jakarta",
+    "WITA (Asia/Makassar)": "Asia/Makassar",
+    "WIT (Asia/Jayapura)": "Asia/Jayapura",
+    "Singapore": "Asia/Singapore",
+    "Istanbul": "Europe/Istanbul",
+    "London": "Europe/London",
+    "New York": "America/New_York",
+    "Los Angeles": "America/Los_Angeles",
+    "UTC": "UTC",
 }
 
 KAT_COLOR = {
@@ -373,76 +385,44 @@ def section_title(text, tone=""):
     st.markdown(f"<div class='section-title{tone_class}'>{text}</div>", unsafe_allow_html=True)
 
 
+@st.fragment(run_every="1s")
 def render_live_datetime(mode="full"):
     compact = mode == "compact"
-    now = datetime.now()
-    height = 142 if compact else 132
-    padding = "12px 14px" if compact else "16px 18px"
+    timezone_name = st.session_state.get("viewer_timezone", "Asia/Jakarta")
+    now = datetime.now(ZoneInfo(timezone_name))
+    offset = now.strftime("%z")
+    offset_label = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
+    zone_label = timezone_name.replace("_", " ")
+    subtitle = "Local time" if compact else "Current time based on selected time zone"
+    time_value = now.strftime("%H:%M:%S")
+    date_value = now.strftime("%A, %d %B %Y")
+    zone_value = offset_label if compact else f"{zone_label} | {offset_label}"
     title_size = "10px" if compact else "12px"
     time_size = "22px" if compact else "28px"
     date_size = "12px" if compact else "14px"
     zone_size = "11px" if compact else "12px"
-    subtitle = "Local time" if compact else "Local time based on viewer location"
-    fallback_time = now.strftime("%H:%M:%S")
-    fallback_date = now.strftime("%A, %d %B %Y")
-    fallback_zone = "Detecting local timezone..." if not compact else "Detecting timezone..."
-    html = f"""
-    <div id="live-clock-card" style="
-        background: linear-gradient(135deg, #0D1B2A, #1A5276 60%, #117A65);
-        border-radius: 16px;
-        padding: {padding};
-        color: #FFFFFF;
-        box-shadow: 0 6px 18px rgba(0,0,0,.10);
-        font-family: 'Segoe UI', Arial, sans-serif;
-        min-height: {height - 16}px;
-    ">
-        <div style="font-size:{title_size};font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:#D6EAF8;">
-            {subtitle}
+    padding = "12px 14px" if compact else "16px 18px"
+    min_height = "108px" if compact else "114px"
+    st.markdown(
+        f"""
+        <div style="
+            background: linear-gradient(135deg, #0D1B2A, #1A5276 60%, #117A65);
+            border-radius: 16px;
+            padding: {padding};
+            color: #FFFFFF;
+            box-shadow: 0 6px 18px rgba(0,0,0,.10);
+            min-height: {min_height};
+        ">
+            <div style="font-size:{title_size};font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:#D6EAF8;">
+                {subtitle}
+            </div>
+            <div style="font-size:{time_size};font-weight:900;line-height:1.1;margin:8px 0 4px;">{time_value}</div>
+            <div style="font-size:{date_size};font-weight:700;color:#EAF4FB;line-height:1.45;">{date_value}</div>
+            <div style="font-size:{zone_size};font-weight:700;color:#BFD7EA;line-height:1.35;margin-top:4px;word-break:break-word;">{zone_value}</div>
         </div>
-        <div id="live-clock-time" style="font-size:{time_size};font-weight:900;line-height:1.1;margin:8px 0 4px;">{fallback_time}</div>
-        <div id="live-clock-date" style="font-size:{date_size};font-weight:700;color:#EAF4FB;line-height:1.45;">{fallback_date}</div>
-        <div id="live-clock-zone" style="font-size:{zone_size};font-weight:700;color:#BFD7EA;line-height:1.35;margin-top:4px;word-break:break-word;">{fallback_zone}</div>
-    </div>
-    <script>
-    const updateClock = () => {{
-        try {{
-        const now = new Date();
-        const locale = navigator.language || 'id-ID';
-        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local Time';
-        const timeFmt = new Intl.DateTimeFormat(locale, {{
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            hour12: false
-        }});
-        const dateFmt = new Intl.DateTimeFormat(locale, {{
-            weekday: 'long',
-            day: '2-digit',
-            month: 'long',
-            year: 'numeric'
-        }});
-        const offsetMinutes = -now.getTimezoneOffset();
-        const sign = offsetMinutes >= 0 ? '+' : '-';
-        const absMinutes = Math.abs(offsetMinutes);
-        const offsetHours = String(Math.floor(absMinutes / 60)).padStart(2, '0');
-        const offsetMins = String(absMinutes % 60).padStart(2, '0');
-        const fullZoneLabel = `${{tz.replace(/_/g, ' ')}} | UTC${{sign}}${{offsetHours}}:${{offsetMins}}`;
-        const compactZoneLabel = `UTC${{sign}}${{offsetHours}}:${{offsetMins}}`;
-        const timeEl = document.getElementById('live-clock-time');
-        const dateEl = document.getElementById('live-clock-date');
-        const zoneEl = document.getElementById('live-clock-zone');
-        if (timeEl) timeEl.textContent = timeFmt.format(now).split('.').join(':');
-        if (dateEl) dateEl.textContent = dateFmt.format(now);
-        if (zoneEl) zoneEl.textContent = {str(compact).lower()} ? compactZoneLabel : fullZoneLabel;
-        }} catch (err) {{
-            console.error('Clock component failed to initialize', err);
-        }}
-    }};
-    updateClock();
-    setInterval(updateClock, 1000);
-    </script>
-    """
-    components.html(html, height=height, scrolling=False)
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 @st.cache_data(show_spinner="Memuat data...")
@@ -471,6 +451,15 @@ def render_sidebar():
             """,
             unsafe_allow_html=True,
         )
+        timezone_label = st.selectbox(
+            "Time Zone",
+            list(TIMEZONE_OPTIONS.keys()),
+            index=list(TIMEZONE_OPTIONS.values()).index(st.session_state.get("viewer_timezone", "Asia/Jakarta"))
+            if st.session_state.get("viewer_timezone", "Asia/Jakarta") in TIMEZONE_OPTIONS.values()
+            else 0,
+            key="viewer_timezone_label",
+        )
+        st.session_state["viewer_timezone"] = TIMEZONE_OPTIONS[timezone_label]
         render_live_datetime("compact")
         st.markdown("<hr style='margin:12px 0'>", unsafe_allow_html=True)
         has_data = "df_all" in st.session_state
