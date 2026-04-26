@@ -375,13 +375,17 @@ def section_title(text, tone=""):
 
 def render_live_datetime(mode="full"):
     compact = mode == "compact"
-    height = 132 if compact else 126
+    now = datetime.now()
+    height = 142 if compact else 132
     padding = "12px 14px" if compact else "16px 18px"
     title_size = "10px" if compact else "12px"
     time_size = "22px" if compact else "28px"
     date_size = "12px" if compact else "14px"
     zone_size = "11px" if compact else "12px"
     subtitle = "Local time" if compact else "Local time based on viewer location"
+    fallback_time = now.strftime("%H:%M:%S")
+    fallback_date = now.strftime("%A, %d %B %Y")
+    fallback_zone = "Detecting local timezone..." if not compact else "Detecting timezone..."
     html = f"""
     <div id="live-clock-card" style="
         background: linear-gradient(135deg, #0D1B2A, #1A5276 60%, #117A65);
@@ -395,12 +399,13 @@ def render_live_datetime(mode="full"):
         <div style="font-size:{title_size};font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:#D6EAF8;">
             {subtitle}
         </div>
-        <div id="live-clock-time" style="font-size:{time_size};font-weight:900;line-height:1.1;margin:8px 0 4px;">--:--:--</div>
-        <div id="live-clock-date" style="font-size:{date_size};font-weight:700;color:#EAF4FB;line-height:1.45;">Memuat tanggal...</div>
-        <div id="live-clock-zone" style="font-size:{zone_size};font-weight:700;color:#BFD7EA;line-height:1.35;margin-top:4px;word-break:break-word;">Detecting timezone...</div>
+        <div id="live-clock-time" style="font-size:{time_size};font-weight:900;line-height:1.1;margin:8px 0 4px;">{fallback_time}</div>
+        <div id="live-clock-date" style="font-size:{date_size};font-weight:700;color:#EAF4FB;line-height:1.45;">{fallback_date}</div>
+        <div id="live-clock-zone" style="font-size:{zone_size};font-weight:700;color:#BFD7EA;line-height:1.35;margin-top:4px;word-break:break-word;">{fallback_zone}</div>
     </div>
     <script>
     const updateClock = () => {{
+        try {{
         const now = new Date();
         const locale = navigator.language || 'id-ID';
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local Time';
@@ -429,12 +434,15 @@ def render_live_datetime(mode="full"):
         if (timeEl) timeEl.textContent = timeFmt.format(now).split('.').join(':');
         if (dateEl) dateEl.textContent = dateFmt.format(now);
         if (zoneEl) zoneEl.textContent = {str(compact).lower()} ? compactZoneLabel : fullZoneLabel;
+        }} catch (err) {{
+            console.error('Clock component failed to initialize', err);
+        }}
     }};
     updateClock();
     setInterval(updateClock, 1000);
     </script>
     """
-    components.html(html, height=height)
+    components.html(html, height=height, scrolling=False)
 
 
 @st.cache_data(show_spinner="Memuat data...")
