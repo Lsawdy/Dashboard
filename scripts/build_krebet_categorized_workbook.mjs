@@ -47,17 +47,17 @@ async function main() {
   const payload = JSON.parse(await fs.readFile(payloadPath, "utf8"));
   const workbook = Workbook.create();
 
-  for (const sheetDef of payload.sheets) {
-    const sheet = workbook.worksheets.add(sheetDef.name);
-    const rows = sheetDef.rows || [];
-    const headers = rows.length > 0 ? Object.keys(rows[0]) : ["Info"];
+  for (const [sheetName, rows] of Object.entries(payload.frames || {})) {
+    const sheet = workbook.worksheets.add(sheetName);
+    const safeRows = rows || [];
+    const headers = safeRows.length > 0 ? Object.keys(safeRows[0]) : ["Info"];
 
-    sheet.getRange("A1").values = [[sheetDef.name]];
+    sheet.getRange("A1").values = [[sheetName]];
     sheet.getRange("A1").format = {
       fill: "#0F4C81",
       font: { name: "Calibri", size: 15, bold: true, color: "#FFFFFF" },
     };
-    sheet.getRange("A2").values = [[sheetDef.description || ""]];
+    sheet.getRange("A2").values = [[payload.descriptions?.[sheetName] || ""]];
     sheet.getRange("A2").format = {
       font: { name: "Calibri", size: 10, color: "#4B5563", italic: true },
       wrapText: true,
@@ -67,14 +67,14 @@ async function main() {
     sheet.getRange(headerRange).values = [headers];
     applyHeaderStyle(sheet.getRange(headerRange), "#1F4E78");
 
-    if (rows.length > 0) {
+    if (safeRows.length > 0) {
       const bodyStart = 5;
-      const bodyEnd = bodyStart + rows.length - 1;
+      const bodyEnd = bodyStart + safeRows.length - 1;
       const bodyRange = `A${bodyStart}:${colLetter(headers.length - 1)}${bodyEnd}`;
-      sheet.getRange(bodyRange).values = buildMatrix(rows, headers);
+      sheet.getRange(bodyRange).values = buildMatrix(safeRows, headers);
       applyBodyStyle(sheet.getRange(bodyRange));
 
-      for (const moneyColumn of sheetDef.money_columns || []) {
+      for (const moneyColumn of payload.money_columns?.[sheetName] || []) {
         const colIndex = headers.indexOf(moneyColumn);
         if (colIndex >= 0) {
           sheet

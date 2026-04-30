@@ -2,13 +2,19 @@ import os
 import hashlib
 import json
 import sqlite3
+from html import escape
 from datetime import datetime
+from io import BytesIO
 from zoneinfo import ZoneInfo
 
+import pandas as pd
+import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+from construction_app.services import build_manual_costing_workbook_buffer
+from costing_normalizer import build_normalized_costing_frames
 from dashboard_backend import (
     IDR_M,
     apply_filters,
@@ -31,8 +37,8 @@ from dashboard_backend import (
     build_type_summary,
     compute_metrics,
     format_idr,
-    load_file,
     load_po_data,
+    normalize_dataframe,
     short_label,
     style_table,
 )
@@ -40,6 +46,8 @@ from dashboard_backend import (
 
 APP_DIR = os.path.dirname(__file__)
 HISTORY_DB = os.environ.get("KTT_HISTORY_DB", os.path.join(APP_DIR, "dashboard_upload_history.sqlite"))
+MANUAL_COSTING_STORE = os.path.join(APP_DIR, "manual_costing_workspace.json")
+PROJECT_LIBRARY_STORE = os.path.join(APP_DIR, "project_library_store.json")
 INSIGHT_WORKBOOK_PATH = os.path.join(
     APP_DIR,
     "outputs",
@@ -68,6 +76,8 @@ DISPLAY_CATEGORY_NAMES = {
     "MVP": "2 Unit Panel MVP 6,6KV",
     "LVP": "2 Unit Panel LVP 65kA, 4Pole",
 }
+
+ACTION_STATUS_LABELS = {status: status for status in ACTION_STATUS_OPTIONS}
 
 KAT_COLOR = {
     "MVP": "#1f618d",
@@ -107,10 +117,14 @@ LEGEND_STYLE = dict(
     borderwidth=1,
 )
 
+MANUAL_STATUS_OPTIONS = ["Active", "On Hold", "Completed"]
+MANUAL_JENIS_OPTIONS = ["Material", "Jasa"]
+MANUAL_TIPE_OPTIONS = ["Item Satuan", "Item Sepaket", "Komponen Sepaket"]
+
 
 def set_page():
     st.set_page_config(
-        page_title="PT KRESNA KARYA TEKNOLOGI",
+        page_title="Project Costing Control Center",
         page_icon="Logo KTT.png",
         layout="wide",
         initial_sidebar_state="expanded",
@@ -203,116 +217,525 @@ def inject_css():
     st.markdown(
         """
         <style>
-        .stApp {background:#F4F7FB;}
-        .main .block-container {padding-top:.8rem;padding-bottom:1.7rem;max-width:1420px;}
-        section[data-testid="stSidebar"]{background:linear-gradient(180deg,#0D1B2A,#16324F);}
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;700&display=swap');
+        :root{
+            --bg:#F3F7FC;--bg-soft:#EDF4FB;--card:#FFFFFF;--line:#D8E2EE;--text:#13283A;--muted:#607386;
+            --blue:#1A5276;--teal:#0E6655;--green:#1E8449;--red:#B03A2E;--orange:#CA6F1E;--purple:#6C3483;--yellow:#B7950B;
+            --shadow-lg:0 20px 44px rgba(12,33,53,.10);--shadow-md:0 10px 24px rgba(12,33,53,.07);
+        }
+        html, body, [class*="css"] {font-family:"Plus Jakarta Sans","Segoe UI",Arial,sans-serif!important;}
+        .stApp {
+            background:
+                radial-gradient(circle at top left, rgba(26,82,118,.10), transparent 22%),
+                radial-gradient(circle at right 10%, rgba(14,102,85,.08), transparent 18%),
+                linear-gradient(180deg, var(--bg) 0%, #F8FBFF 100%);
+            color:var(--text);
+        }
+        .main .block-container {padding-top:.8rem;padding-bottom:2rem;max-width:1450px;}
+        section[data-testid="stSidebar"]{
+            background:
+                linear-gradient(180deg, #0B1D2E 0%, #153A57 62%, #102739 100%);
+            border-right:1px solid rgba(255,255,255,.08);
+        }
         section[data-testid="stSidebar"] *{color:#EAF4FB!important;}
         section[data-testid="stSidebar"] hr{border-color:#36526D!important;}
+        section[data-testid="stSidebar"] .stMarkdown p,
+        section[data-testid="stSidebar"] .stMarkdown div{
+            color:#EAF4FB!important;
+        }
+        section[data-testid="stSidebar"] label p,
+        section[data-testid="stSidebar"] .stSelectbox label p,
+        section[data-testid="stSidebar"] .stMultiSelect label p,
+        section[data-testid="stSidebar"] .stTextInput label p{
+            color:#F4FAFF!important;
+            font-size:13px!important;
+            font-weight:800!important;
+            letter-spacing:.01em!important;
+        }
+        section[data-testid="stSidebar"] [data-baseweb="select"] > div,
+        section[data-testid="stSidebar"] div[data-testid="stTextInput"] input{
+            background:#F7FBFF!important;
+            border:1px solid rgba(255,255,255,.22)!important;
+            color:#163042!important;
+            font-size:14px!important;
+            font-weight:700!important;
+        }
+        section[data-testid="stSidebar"] [data-baseweb="select"] div,
+        section[data-testid="stSidebar"] [data-baseweb="select"] span,
+        section[data-testid="stSidebar"] [data-baseweb="select"] input,
+        section[data-testid="stSidebar"] [data-baseweb="select"] p{
+            color:#163042!important;
+            -webkit-text-fill-color:#163042!important;
+            opacity:1!important;
+            font-weight:700!important;
+        }
+        section[data-testid="stSidebar"] [data-baseweb="tag"]{
+            background:#DDECF9!important;
+            border-color:#B9D3EA!important;
+        }
+        section[data-testid="stSidebar"] [data-baseweb="select"] span,
+        section[data-testid="stSidebar"] [data-baseweb="tag"] span{
+            color:#163042!important;
+        }
+        section[data-testid="stSidebar"] [data-baseweb="tag"] button,
+        section[data-testid="stSidebar"] [data-baseweb="tag"] svg{
+            color:#35536D!important;
+            fill:#35536D!important;
+            opacity:1!important;
+        }
+        section[data-testid="stSidebar"] div[data-testid="stTextInput"] input::placeholder{
+            color:#7890A6!important;
+        }
+        section[data-testid="stSidebar"] [data-baseweb="select"] svg{
+            fill:#35536D!important;
+            color:#35536D!important;
+        }
+        section[data-testid="stSidebar"] [role="listbox"],
+        section[data-testid="stSidebar"] [role="option"]{
+            color:#163042!important;
+        }
+        section[data-testid="stSidebar"] [role="option"]{
+            background:#FFFFFF!important;
+        }
+        section[data-testid="stSidebar"] .stToggle label p{
+            color:#F4FAFF!important;
+            font-size:13px!important;
+            font-weight:800!important;
+        }
         .js-plotly-plot .plotly .modebar{display:none!important;}
         .hero{
-            background:linear-gradient(120deg,#0D1B2A,#1A5276 55%,#0E6655);
-            border-radius:18px;padding:20px 24px;margin-bottom:16px;
-            box-shadow:0 10px 30px rgba(0,0,0,.12);
+            background:
+                radial-gradient(circle at top left, rgba(255,255,255,.12), transparent 24%),
+                linear-gradient(130deg,#0D1B2A 0%,#1A5276 56%,#0E6655 100%);
+            border-radius:26px;padding:22px 24px;box-shadow:var(--shadow-lg);min-height:152px;
         }
-        .hero h1{color:#fff;margin:0;font-size:26px;font-weight:900;line-height:1.15;}
-        .hero p{color:#D6EAF8;margin:8px 0 0;font-size:14px;line-height:1.6;}
+        .hero-topline{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;}
+        .hero-chip{
+            display:inline-flex;align-items:center;padding:7px 12px;border-radius:999px;
+            background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.12);
+            color:#EAF4FB;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;
+        }
+        .hero h1{color:#fff;margin:0;font-size:30px;font-weight:900;line-height:1.1;}
+        .hero p{color:#D8E9F7;margin:10px 0 0;font-size:14px;line-height:1.75;max-width:94%;}
+        .hero-meta{color:#BFD7EA;margin-top:14px;font-size:12px;font-weight:700;letter-spacing:.01em;}
         .section-label{
-            margin:8px 0 9px;font-size:13px;font-weight:900;color:#4B5D70;
-            text-transform:uppercase;letter-spacing:.7px;
+            margin:10px 0 10px;font-size:12px;font-weight:900;color:#4B5D70;
+            text-transform:uppercase;letter-spacing:.10em;
         }
         .kpi{
-            background:#fff;border-radius:16px;padding:16px 18px;border-top:6px solid #2471A3;
-            box-shadow:0 6px 18px rgba(0,0,0,.06);min-height:122px;margin-bottom:10px;
+            position:relative;overflow:hidden;background:linear-gradient(180deg,#FFF,#F9FBFE);border-radius:20px;
+            padding:18px 18px 16px;border:1px solid var(--line);box-shadow:var(--shadow-md);min-height:128px;margin-bottom:10px;
             display:flex;flex-direction:column;justify-content:space-between;
         }
-        .kpi.blue{border-top-color:#1A5276;}
-        .kpi.green{border-top-color:#1A7A4A;}
-        .kpi.red{border-top-color:#A93226;}
-        .kpi.orange{border-top-color:#B7540A;}
-        .kpi.purple{border-top-color:#6C3483;}
-        .kpi.teal{border-top-color:#0E6655;}
-        .kpi.gray{border-top-color:#616A6B;}
-        .kpi.yellow{border-top-color:#B7950B;}
-        .kpi-lbl{font-size:13px;color:#4B5D70;font-weight:900;text-transform:uppercase;letter-spacing:.5px;line-height:1.35;}
-        .kpi-val{font-size:25px;font-weight:900;color:#17202A;margin:8px 0 4px;line-height:1.1;}
-        .kpi-sub{font-size:13px;color:#566573;line-height:1.55;}
+        .kpi:before{content:"";position:absolute;left:0;top:0;width:100%;height:5px;background:var(--blue);}
+        .kpi.blue:before{background:var(--blue);}
+        .kpi.green:before{background:var(--green);}
+        .kpi.red:before{background:var(--red);}
+        .kpi.orange:before{background:var(--orange);}
+        .kpi.purple:before{background:var(--purple);}
+        .kpi.teal:before{background:var(--teal);}
+        .kpi.gray:before{background:#6B7B8C;}
+        .kpi.yellow:before{background:var(--yellow);}
+        .kpi-lbl{font-size:12px;color:#55697B;font-weight:900;text-transform:uppercase;letter-spacing:.08em;line-height:1.35;}
+        .kpi-val{font-family:"Space Grotesk","Plus Jakarta Sans",sans-serif;font-size:27px;font-weight:700;color:#13283A;margin:10px 0 4px;line-height:1.08;}
+        .kpi-sub{font-size:13px;color:var(--muted);line-height:1.6;}
         .info-box{
-            background:#fff;border-radius:14px;padding:18px 20px;border-left:6px solid #1A5276;
-            box-shadow:0 4px 14px rgba(0,0,0,.05);margin-bottom:12px;
+            background:linear-gradient(180deg,#FFF,#F9FBFE);border-radius:18px;padding:18px 20px;border:1px solid var(--line);
+            border-left:6px solid var(--blue);box-shadow:var(--shadow-md);margin-bottom:12px;
         }
-        .info-title{font-size:15px;font-weight:900;color:#1C2833;margin-bottom:6px;}
-        .info-value{font-size:23px;font-weight:900;color:#1C2833;margin-bottom:6px;}
-        .info-body{font-size:14.5px;color:#566573;line-height:1.8;}
+        .info-title{font-size:14px;font-weight:900;color:#1C2833;margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em;}
+        .info-value{font-family:"Space Grotesk","Plus Jakarta Sans",sans-serif;font-size:24px;font-weight:700;color:#1C2833;margin-bottom:6px;}
+        .info-body{font-size:14px;color:var(--muted);line-height:1.8;}
         .abox{
-            border-radius:12px;padding:14px 16px;border-left:5px solid;margin:6px 0;font-size:15px;line-height:1.7;
+            border-radius:16px;padding:14px 16px;border:1px solid transparent;border-left:5px solid;margin:6px 0;font-size:14px;line-height:1.75;
+            box-shadow:0 6px 18px rgba(12,33,53,.04);
         }
-        .abox-ok{background:#EAFAF1;border-color:#1E8449;color:#145A32;}
-        .abox-warn{background:#FEF5E7;border-color:#D35400;color:#7E5109;}
-        .abox-err{background:#FDEDEC;border-color:#C0392B;color:#7B241C;}
-        .abox-info{background:#EBF5FB;border-color:#2471A3;color:#154360;}
-        .abox-yellow{background:#FEF9E7;border-color:#B7950B;color:#7D6608;}
+        .abox-ok{background:#EAFAF1;border-color:#CBECD7;border-left-color:#1E8449;color:#145A32;}
+        .abox-warn{background:#FEF5E7;border-color:#F9DEBD;border-left-color:#D35400;color:#7E5109;}
+        .abox-err{background:#FDEDEC;border-color:#F3CFCB;border-left-color:#C0392B;color:#7B241C;}
+        .abox-info{background:#EBF5FB;border-color:#CFE7F7;border-left-color:#2471A3;color:#154360;}
+        .abox-yellow{background:#FEF9E7;border-color:#F4E5AA;border-left-color:#B7950B;color:#7D6608;}
         .section-title{
-            font-size:20px;font-weight:900;color:#1C2833;border-left:5px solid #1A5276;
-            padding-left:10px;margin:18px 0 10px;
+            font-size:20px;font-weight:900;color:#1C2833;border-left:5px solid var(--blue);
+            padding-left:12px;margin:20px 0 12px;
         }
-        .section-title.red{border-left-color:#A93226;}
-        .section-title.green{border-left-color:#1A7A4A;}
-        .section-title.orange{border-left-color:#B7540A;}
-        .section-title.purple{border-left-color:#6C3483;}
-        .section-title.teal{border-left-color:#0E6655;}
-        .section-title.yellow{border-left-color:#B7950B;}
+        .section-title.red{border-left-color:var(--red);}
+        .section-title.green{border-left-color:var(--green);}
+        .section-title.orange{border-left-color:var(--orange);}
+        .section-title.purple{border-left-color:var(--purple);}
+        .section-title.teal{border-left-color:var(--teal);}
+        .section-title.yellow{border-left-color:var(--yellow);}
         .status-card{
-            background:#fff;border-radius:14px;padding:16px 18px;box-shadow:0 4px 14px rgba(0,0,0,.05);
-            border-left:6px solid #1A5276;margin-bottom:12px;
+            background:linear-gradient(180deg,#FFF,#FAFCFE);border-radius:18px;padding:16px 18px;box-shadow:var(--shadow-md);
+            border:1px solid var(--line);border-left:6px solid var(--blue);margin-bottom:12px;
         }
         .status-card h4{margin:0 0 6px;font-size:15px;font-weight:900;color:#1C2833;}
-        .status-card p{margin:0;font-size:14px;color:#566573;line-height:1.75;}
+        .status-card p{margin:0;font-size:14px;color:var(--muted);line-height:1.8;}
         .data-tag{
-            display:inline-block;padding:5px 10px;border-radius:999px;font-size:11px;font-weight:800;
+            display:inline-block;padding:6px 10px;border-radius:999px;font-size:11px;font-weight:800;
             background:#EAF2F8;color:#1A5276;margin-right:6px;margin-bottom:6px;
         }
         .upload-top{
-            background:white;border:2px dashed #85C1E9;border-bottom:none;border-radius:18px 18px 0 0;
-            padding:30px 28px 22px;text-align:center;box-shadow:0 4px 20px rgba(0,0,0,.06);
+            background:linear-gradient(180deg,#FFF,#F7FBFF);border:1.7px dashed #92BAD8;border-bottom:none;border-radius:24px 24px 0 0;
+            padding:30px 28px 22px;text-align:center;box-shadow:var(--shadow-md);
         }
         div[data-testid="stFileUploader"]{
-            background:white!important;border:2px dashed #85C1E9!important;border-top:none!important;
-            border-radius:0 0 18px 18px!important;box-shadow:0 4px 20px rgba(0,0,0,.06)!important;
+            background:linear-gradient(180deg,#FFF,#F8FBFE)!important;border:1.7px dashed #92BAD8!important;border-top:none!important;
+            border-radius:0 0 24px 24px!important;box-shadow:var(--shadow-md)!important;
             padding:10px 24px 28px!important;margin-top:-4px!important;
         }
-        div[data-testid="stFileUploaderDropzone"]{
-            border:none!important;background:transparent!important;padding-top:8px!important;
-        }
+        div[data-testid="stFileUploaderDropzone"]{border:none!important;background:transparent!important;padding-top:8px!important;}
         div[data-testid="stFileUploaderDropzoneInstructions"] span{
             font-size:15px!important;font-weight:700!important;color:#34495E!important;
         }
         div[data-testid="stFileUploaderDropzoneInstructions"] small{
             font-size:13px!important;color:#7F8C8D!important;
         }
-        div[data-testid="stFileUploader"] button{
-            background:#1A5276!important;color:white!important;border-radius:10px!important;
-            padding:9px 28px!important;font-size:14px!important;font-weight:800!important;
-            border:none!important;margin-top:6px!important;
+        div[data-testid="stFileUploader"] button,
+        .stButton > button,
+        .stDownloadButton > button{
+            background:linear-gradient(135deg,#1A5276,#0E6655)!important;color:white!important;border-radius:12px!important;
+            padding:9px 22px!important;font-size:14px!important;font-weight:800!important;border:none!important;
+            box-shadow:0 10px 22px rgba(15,69,101,.18)!important;
         }
-        div[data-testid="stFileUploader"] button:hover{background:#154360!important;}
+        div[data-testid="stFileUploader"] button:hover,
+        .stButton > button:hover,
+        .stDownloadButton > button:hover{filter:brightness(.96)!important;}
         .sb-up div[data-testid="stFileUploader"]{
             background:rgba(255,255,255,.07)!important;border:1.5px dashed #4A7A9B!important;
-            border-radius:10px!important;padding:10px 12px 14px!important;margin-top:0!important;box-shadow:none!important;
+            border-radius:12px!important;padding:10px 12px 14px!important;margin-top:0!important;box-shadow:none!important;
         }
-        .sb-up div[data-testid="stFileUploaderDropzoneInstructions"] span{
-            font-size:13px!important;color:#D6EAF8!important;
-        }
+        .sb-up div[data-testid="stFileUploaderDropzoneInstructions"] span{font-size:13px!important;color:#D6EAF8!important;}
         .sb-up div[data-testid="stFileUploader"] button{
-            background:#1A5276!important;color:white!important;border-radius:8px!important;
-            padding:6px 16px!important;font-size:12px!important;font-weight:700!important;border:none!important;
+            padding:6px 16px!important;font-size:12px!important;font-weight:700!important;box-shadow:none!important;
         }
-        .stTabs [data-baseweb="tab"]{font-size:14px;font-weight:800;padding:11px 13px;color:#1C2833!important;}
+        .stTabs [data-baseweb="tab-list"]{gap:10px;}
+        .stTabs [data-baseweb="tab"]{
+            font-size:14px;font-weight:800;padding:10px 14px;border-radius:999px;color:#1C2833!important;background:#EEF3F8;
+        }
+        .stTabs [aria-selected="true"]{
+            background:linear-gradient(135deg,#1A5276,#0E6655)!important;color:#FFF!important;
+            box-shadow:0 12px 22px rgba(15,69,101,.16)!important;
+        }
+        .entry-mode-card{
+            background:linear-gradient(180deg,#FFFFFF,#F7FBFF);
+            border:1px solid var(--line);
+            border-radius:24px;
+            padding:22px 22px 18px;
+            box-shadow:var(--shadow-md);
+            margin-bottom:14px;
+        }
+        .entry-mode-title{font-size:24px;font-weight:900;color:#12304A;margin:0 0 6px;}
+        .entry-mode-copy{font-size:14px;color:#5D6D7E;line-height:1.8;margin-bottom:14px;}
+        .mode-helper-dots{display:flex;align-items:center;justify-content:center;gap:180px;margin:6px 0 8px;}
+        .mode-helper-dots span{display:inline-flex;width:14px;height:14px;border-radius:999px;background:#0D1B2A;box-shadow:0 0 0 8px rgba(13,27,42,.04);}
+        .mode-helper-dots span:last-child{background:#FF5C5C;box-shadow:0 0 0 8px rgba(255,92,92,.10);}
+        .entry-switch-wrap{background:linear-gradient(180deg,#FFFFFF,#F8FBFE);border:1px solid var(--line);border-radius:24px;padding:22px;box-shadow:var(--shadow-md);margin-bottom:18px;}
+        .entry-switch-title{font-size:24px;font-weight:900;color:#12304A;margin-bottom:6px;}
+        .entry-switch-copy{font-size:14px;color:#5D6D7E;line-height:1.75;margin-bottom:16px;}
+        .entry-section-label{font-size:28px;font-weight:900;color:#12304A;margin:4px 0 14px;letter-spacing:-.03em;}
+        .manual-intro-card{
+            background:#FFFFFF;
+            border:1px solid var(--line);
+            border-left:6px solid #1A5276;
+            border-radius:18px;
+            padding:18px 20px;
+            box-shadow:var(--shadow-md);
+            margin-bottom:16px;
+        }
+        .manual-intro-eyebrow{
+            font-size:14px;font-weight:900;color:#12304A;letter-spacing:.06em;text-transform:uppercase;margin-bottom:8px;
+        }
+        .manual-intro-body{font-size:14px;color:#4F6274;line-height:1.9;max-width:820px;}
+        .manual-section-title{font-size:24px;font-weight:900;color:#12304A;margin:14px 0 10px;letter-spacing:-.02em;}
+        .manual-setup-grid{margin-bottom:12px;}
+        .manual-history-title{
+            font-size:16px;
+            font-weight:900;
+            color:#12304A;
+            letter-spacing:.02em;
+            margin-bottom:10px;
+        }
+        .manual-history-note{
+            font-size:14px;
+            color:#5A6E80;
+            line-height:1.7;
+            margin-bottom:10px;
+        }
+        .manual-history-empty{
+            font-size:14px;
+            color:#65798B;
+            line-height:1.75;
+            margin:4px 0 10px;
+        }
+        .manual-library-shell{
+            background:linear-gradient(180deg,#FFFFFF,#FBFDFF);
+            border:1px solid #D7E2ED;
+            border-radius:18px;
+            padding:16px 18px 14px;
+            box-shadow:0 10px 22px rgba(12,33,53,.04);
+            margin:0 0 14px;
+        }
+        .project-library-subtitle{
+            font-size:14px;
+            color:#5A6E80;
+            line-height:1.8;
+            margin:2px 0 14px;
+        }
+        .manual-library-meta{
+            background:#F5F9FD;
+            border:1px solid #D7E2ED;
+            border-radius:14px;
+            padding:12px 14px;
+            min-height:48px;
+            display:flex;
+            align-items:center;
+            font-size:13px;
+            color:#486075;
+            line-height:1.7;
+            margin:4px 0 10px;
+        }
+        .project-card{
+            background:linear-gradient(180deg,#FFFFFF,#FBFDFF);
+            border:1px solid #D7E2ED;
+            border-radius:16px;
+            padding:12px 14px 10px;
+            box-shadow:0 8px 18px rgba(12,33,53,.04);
+            min-height:auto;
+            margin-bottom:6px;
+        }
+        .project-card.active{
+            background:linear-gradient(180deg,#EAF5FF,#F8FBFF);
+            border-color:#8FC4DB;
+            box-shadow:0 12px 22px rgba(26,82,118,.08);
+        }
+        .project-card-title{
+            font-size:15px;
+            font-weight:800;
+            color:#12304A;
+            line-height:1.5;
+            margin-bottom:4px;
+        }
+        .project-card-sub{
+            font-size:12px;
+            color:#5F7386;
+            line-height:1.7;
+        }
+        .project-card-metric{
+            font-size:12px;
+            font-weight:800;
+            color:#1A5276;
+            margin-top:6px;
+        }
+        .project-card-note{
+            font-size:11px;
+            color:#7A8E9F;
+            line-height:1.5;
+            margin-top:8px;
+        }
+        .selected-project-shell{
+            background:linear-gradient(180deg,#FFFFFF,#F9FBFE);
+            border:1px solid #D7E2ED;
+            border-radius:18px;
+            padding:16px 18px;
+            box-shadow:0 10px 22px rgba(12,33,53,.04);
+            margin:8px 0 10px;
+        }
+        .selected-project-title{
+            font-size:18px;
+            font-weight:900;
+            color:#12304A;
+            margin-bottom:6px;
+            line-height:1.4;
+        }
+        .selected-project-sub{
+            font-size:13px;
+            color:#5A6E80;
+            line-height:1.8;
+            margin-bottom:8px;
+        }
+        .selected-project-updated{
+            font-size:12px;
+            font-weight:700;
+            color:#7A8E9F;
+            letter-spacing:.01em;
+        }
+        .project-archive-shell{
+            margin-top:10px;
+        }
+        .library-badge{
+            display:inline-block;
+            padding:4px 10px;
+            border-radius:999px;
+            font-size:11px;
+            font-weight:800;
+            letter-spacing:.02em;
+            margin-right:6px;
+            margin-bottom:8px;
+        }
+        .library-badge.upload{background:#E3F2FD;color:#1565C0;}
+        .library-badge.manual{background:#F3E5F5;color:#6A1B9A;}
+        .library-badge.active{background:#E8F5E9;color:#2E7D32;}
+        .library-badge.draft{background:#FFF8E1;color:#F57F17;}
+        .library-badge.completed{background:#E3F2FD;color:#1565C0;}
+        .library-badge.archived{background:#F5F5F5;color:#757575;}
+        .library-badge.package{background:#EDE7F6;color:#4527A0;}
+        .library-badge.standard{background:#E0F2F1;color:#00695C;}
+        .library-detail-panel{
+            background:#FAFAFA;
+            border:1px solid #E7EDF3;
+            border-radius:14px;
+            padding:18px 18px 8px;
+            margin:8px 0 12px;
+        }
+        .library-detail-label{
+            font-size:11px;
+            color:#8A98A6;
+            font-weight:800;
+            letter-spacing:.08em;
+            text-transform:uppercase;
+            margin-bottom:4px;
+        }
+        .library-detail-value{
+            font-size:14px;
+            color:#1F2D3A;
+            font-weight:600;
+            margin-bottom:14px;
+            line-height:1.7;
+        }
+        .library-detail-name{
+            font-size:18px;
+            color:#12304A;
+            font-weight:900;
+            margin-bottom:14px;
+            line-height:1.4;
+        }
+        .library-empty{
+            background:#FAFAFA;
+            border:1px dashed #D4DEE8;
+            border-radius:14px;
+            padding:24px 22px;
+            text-align:center;
+            color:#7A8E9F;
+            margin:8px 0 12px;
+        }
+        .library-empty-title{
+            font-size:15px;
+            font-weight:800;
+            color:#617586;
+            margin-bottom:4px;
+        }
+        .library-row{
+            margin-bottom:10px;
+        }
+        .library-row .stButton button{
+            min-height:44px!important;
+        }
+        .library-mini-metric{
+            background:#F8F9FA;
+            border:1px solid #E8EDF2;
+            border-radius:10px;
+            padding:12px 14px;
+            text-align:center;
+            margin-bottom:8px;
+        }
+        .library-mini-metric-val{
+            font-size:24px;
+            font-weight:900;
+            color:#1976D2;
+            line-height:1.1;
+        }
+        .library-mini-metric-lbl{
+            font-size:11px;
+            color:#8E9BA8;
+            font-weight:700;
+            margin-top:2px;
+            line-height:1.5;
+        }
+        .manual-action-note{
+            font-size:13px;color:#53687A;line-height:1.8;margin-top:10px;margin-bottom:12px;
+        }
+        .manual-button-row{margin-top:2px;margin-bottom:8px;}
+        div[data-testid="stTextInput"] label p,
+        div[data-testid="stSelectbox"] label p,
+        div[data-testid="stNumberInput"] label p{
+            font-size:13px!important;
+            font-weight:800!important;
+            color:#284257!important;
+            letter-spacing:.01em;
+        }
+        div[data-testid="stTextInput"] input,
+        div[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+        div[data-testid="stNumberInput"] input{
+            min-height:48px!important;
+            border-radius:14px!important;
+            border:1.4px solid #C9D8E8!important;
+            background:#FFFFFF!important;
+            color:#173247!important;
+            font-size:15px!important;
+            font-weight:700!important;
+            box-shadow:0 6px 16px rgba(15,34,54,.04)!important;
+        }
+        div[data-testid="stTextInput"] input::placeholder,
+        div[data-testid="stNumberInput"] input::placeholder{
+            color:#8AA0B5!important;
+            font-weight:600!important;
+        }
+        div[data-testid="stTextInput"] input:focus,
+        div[data-testid="stNumberInput"] input:focus{
+            border-color:#89B3D6!important;
+            box-shadow:0 0 0 4px rgba(26,82,118,.10)!important;
+        }
+        div[data-testid="stSelectbox"] [data-baseweb="select"] span{
+            color:#173247!important;
+            font-size:15px!important;
+            font-weight:700!important;
+        }
+        div[data-testid="stDataEditor"]{
+            border:1px solid #D5E1EC!important;
+            border-radius:10px!important;
+            overflow:hidden!important;
+            box-shadow:0 10px 22px rgba(12,33,53,.05)!important;
+            background:#FFFFFF!important;
+            --gdg-bg-cell:#FFFFFF;
+            --gdg-bg-cell-medium:#F8FBFE;
+            --gdg-bg-header:#EEF4FA;
+            --gdg-bg-header-has-focus:#E7F0F8;
+            --gdg-border-color:#D5E1EC;
+            --gdg-horizontal-border-color:#E2EBF4;
+            --gdg-text-dark:#173247;
+            --gdg-text-medium:#4F6274;
+            --gdg-accent-color:#1A5276;
+            --gdg-font-family:"Plus Jakarta Sans","Segoe UI",Arial,sans-serif;
+        }
+        div[data-testid="stDataEditor"] [data-testid="stElementToolbar"]{display:none!important;}
+        div[data-testid="stDataEditor"] [role="grid"]{
+            border-radius:10px!important;
+        }
+        div[data-testid="stDataEditor"] canvas{background:#FFFFFF!important;}
+        .stButton > button,
+        .stDownloadButton > button{
+            min-height:48px!important;
+            border-radius:14px!important;
+            font-size:13px!important;
+            font-weight:800!important;
+            padding:0 16px!important;
+            white-space:nowrap!important;
+            line-height:1.1!important;
+        }
+        .manual-toolbar-wrap{
+            margin-top:6px;
+            margin-bottom:4px;
+        }
         div[data-testid="stMetric"]{
-            background:#fff;border:1px solid #E5E8EC;border-radius:14px;padding:14px 16px;box-shadow:0 2px 10px rgba(0,0,0,.04);
+            background:linear-gradient(180deg,#FFF,#F9FBFE);border:1px solid var(--line);border-radius:18px;padding:14px 16px;box-shadow:var(--shadow-md);
         }
-        div[data-testid="stMetricLabel"] p{font-size:14px!important;font-weight:800!important;color:#5D6D7E!important;}
+        div[data-testid="stMetricLabel"] p{font-size:13px!important;font-weight:800!important;color:#5D6D7E!important;}
         div[data-testid="stMetricValue"]{font-size:24px!important;font-weight:900!important;color:#1B2631!important;}
         div[data-testid="stMetricDelta"]{font-size:14px!important;font-weight:700!important;}
+        [data-testid="stDataFrame"], [data-testid="stTable"]{
+            border:1px solid var(--line);border-radius:18px;box-shadow:0 8px 18px rgba(12,33,53,.04);overflow:hidden;
+        }
         .footer-note{text-align:center;padding:22px 0 8px;border-top:1px solid #E5E8EC;margin-top:24px;color:#7B8A8B;font-size:13px;}
         .js-plotly-plot .plotly .legend text{fill:#1B2631!important;}
         .js-plotly-plot .plotly .legendtitletext{fill:#1B2631!important;}
@@ -390,41 +813,649 @@ def render_live_datetime(mode="full"):
     offset = now.strftime("%z")
     offset_label = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
     zone_label = timezone_name.replace("_", " ")
-    subtitle = "Local time" if compact else "Current time based on viewer location"
+    subtitle = "Local time" if compact else "Live time based on viewer location"
     time_value = now.strftime("%H:%M:%S")
     date_value = now.strftime("%A, %d %B %Y")
     zone_value = offset_label if compact else f"{zone_label} | {offset_label}"
     title_size = "10px" if compact else "12px"
-    time_size = "22px" if compact else "28px"
+    time_size = "24px" if compact else "31px"
     date_size = "12px" if compact else "14px"
     zone_size = "11px" if compact else "12px"
-    padding = "12px 14px" if compact else "16px 18px"
-    min_height = "108px" if compact else "114px"
+    padding = "13px 15px" if compact else "18px 20px"
+    min_height = "112px" if compact else "122px"
     st.markdown(
         f"""
         <div style="
-            background: linear-gradient(135deg, #0D1B2A, #1A5276 60%, #117A65);
-            border-radius: 16px;
+            background:
+                radial-gradient(circle at top left, rgba(255,255,255,.14), transparent 26%),
+                linear-gradient(135deg, #0D1B2A, #1A5276 58%, #117A65);
+            border-radius: 20px;
             padding: {padding};
             color: #FFFFFF;
-            box-shadow: 0 6px 18px rgba(0,0,0,.10);
+            box-shadow: 0 14px 28px rgba(0,0,0,.14);
             min-height: {min_height};
+            border: 1px solid rgba(255,255,255,.08);
         ">
-            <div style="font-size:{title_size};font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:#D6EAF8;">
-                {subtitle}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                <div style="font-size:{title_size};font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:#D6EAF8;">
+                    {subtitle}
+                </div>
+                <div style="width:10px;height:10px;border-radius:999px;background:#33D68F;box-shadow:0 0 0 6px rgba(51,214,143,.18);"></div>
             </div>
-            <div style="font-size:{time_size};font-weight:900;line-height:1.1;margin:8px 0 4px;">{time_value}</div>
+            <div style="font-family:'Space Grotesk','Plus Jakarta Sans',sans-serif;font-size:{time_size};font-weight:700;line-height:1.05;margin:10px 0 4px;">{time_value}</div>
             <div style="font-size:{date_size};font-weight:700;color:#EAF4FB;line-height:1.45;">{date_value}</div>
-            <div style="font-size:{zone_size};font-weight:700;color:#BFD7EA;line-height:1.35;margin-top:4px;word-break:break-word;">{zone_value}</div>
+            <div style="font-size:{zone_size};font-weight:700;color:#BFD7EA;line-height:1.4;margin-top:6px;word-break:break-word;">{zone_value}</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
+def blank_manual_costing_row(next_number=""):
+    return {
+        "item_number": str(next_number).strip(),
+        "kategori_asli": "",
+        "sub_kategori": "",
+        "jenis": "Material",
+        "deskripsi": "",
+        "merk": "",
+        "referensi": "",
+        "jumlah": 0.0,
+        "satuan": "unit",
+        "bp_unit": 0.0,
+        "jumlah_actual": 0.0,
+        "actual_unit": 0.0,
+        "up_unit": 0.0,
+        "ket": "OK",
+        "catatan": "",
+        "tipe_item": "Item Satuan",
+        "paket_induk": "",
+    }
+
+
+def parse_flexible_number(value):
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().lower()
+    if not text or text in {"nan", "none", "-", "--"}:
+        return 0.0
+
+    text = (
+        text.replace("rp", "")
+        .replace("idr", "")
+        .replace(" ", "")
+        .replace("\u00a0", "")
+    )
+    multiplier = 1.0
+    suffix_map = {
+        "juta": 1_000_000.0,
+        "jt": 1_000_000.0,
+        "m": 1_000_000.0,
+        "rb": 1_000.0,
+        "k": 1_000.0,
+    }
+    for suffix, factor in suffix_map.items():
+        if text.endswith(suffix):
+            text = text[: -len(suffix)]
+            multiplier = factor
+            break
+
+    if "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
+        tail = text.split(",")[-1]
+        if multiplier != 1 or len(tail) in {1, 2}:
+            text = text.replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "." in text:
+        if text.count(".") > 1:
+            text = text.replace(".", "")
+        else:
+            tail = text.split(".")[-1]
+            if multiplier == 1 and len(tail) == 3 and text.replace(".", "").isdigit():
+                text = text.replace(".", "")
+
+    try:
+        return float(text) * multiplier
+    except ValueError:
+        return 0.0
+
+
+def format_manual_money(value):
+    amount = parse_flexible_number(value)
+    if abs(amount - round(amount)) < 1e-9:
+        return f"{int(round(amount)):,}".replace(",", ".")
+    return f"{amount:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def load_manual_costing_store():
+    if not os.path.exists(MANUAL_COSTING_STORE):
+        return {}
+    try:
+        with open(MANUAL_COSTING_STORE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_manual_costing_store(data):
+    with open(MANUAL_COSTING_STORE, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+
+
+def load_project_library_store():
+    if not os.path.exists(PROJECT_LIBRARY_STORE):
+        return {}
+    try:
+        with open(PROJECT_LIBRARY_STORE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_project_library_store(data):
+    with open(PROJECT_LIBRARY_STORE, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+
+
+def dataframe_to_records(df):
+    if df is None or getattr(df, "empty", True):
+        return []
+    return json.loads(df.to_json(orient="records", date_format="iso"))
+
+
+def records_to_dataframe(records):
+    if not records:
+        return pd.DataFrame()
+    return pd.DataFrame(records)
+
+
+def build_project_entry_label(project_code, project_name, fallback_name=""):
+    code = str(project_code or "").strip()
+    name = str(project_name or "").strip()
+    fallback = str(fallback_name or "").strip()
+    if code and name:
+        return f"{code} - {name}"
+    if name:
+        return name
+    if code:
+        return code
+    return fallback or "Untitled Project"
+
+
+def save_project_library_entry(
+    entry_key,
+    source,
+    file_name,
+    df_all,
+    po_data=None,
+    manual_rows=None,
+    project_code="",
+    project_name="",
+    project_status="Active",
+):
+    library = load_project_library_store()
+    key = str(entry_key or "").strip()
+    if not key:
+        key = str(file_name or project_name or "project").strip()
+    code = str(project_code or "").strip()
+    name = str(project_name or "").strip() or str(file_name or "").strip()
+    status = str(project_status or "Active").strip() or "Active"
+    label = build_project_entry_label(code, name, str(file_name or ""))
+    library[key] = {
+        "entry_key": key,
+        "label": label,
+        "project_code": code,
+        "project_name": name,
+        "project_status": status,
+        "file_name": str(file_name or name).strip(),
+        "source": str(source or "upload").strip() or "upload",
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "row_count": int(len(df_all)) if df_all is not None else 0,
+        "has_package_mode": bool(
+            df_all is not None
+            and "Tipe_Item" in df_all.columns
+            and df_all["Tipe_Item"].fillna("").astype(str).eq("Komponen Sepaket").any()
+        ),
+        "df_all_records": dataframe_to_records(df_all),
+        "po_records": dataframe_to_records(po_data) if po_data is not None else [],
+        "manual_rows": manual_rows or [],
+    }
+    save_project_library_store(library)
+
+
+def delete_project_library_entry(entry_key):
+    library = load_project_library_store()
+    key = str(entry_key or "").strip()
+    if key in library:
+        library.pop(key, None)
+        save_project_library_store(library)
+    delete_manual_project(key)
+
+
+def list_manual_projects():
+    store = load_manual_costing_store()
+    projects = []
+    for project_code, payload in store.items():
+        project_name = str(payload.get("project_name", "")).strip()
+        label = f"{project_code} - {project_name}" if project_name else project_code
+        projects.append(
+            {
+                "project_code": project_code,
+                "project_name": project_name,
+                "project_status": str(payload.get("project_status", "Active")).strip() or "Active",
+                "label": label,
+                "rows": payload.get("rows", []),
+                "updated_at": payload.get("updated_at", "-"),
+            }
+        )
+    return sorted(projects, key=lambda item: item["label"].lower())
+
+
+def list_project_library_entries():
+    library = load_project_library_store()
+    entries = []
+    for entry_key, payload in library.items():
+        entries.append(
+            {
+                "entry_key": str(entry_key).strip(),
+                "label": str(payload.get("label", "")).strip() or build_project_entry_label(
+                    payload.get("project_code", ""),
+                    payload.get("project_name", ""),
+                    payload.get("file_name", ""),
+                ),
+                "project_code": str(payload.get("project_code", "")).strip(),
+                "project_name": str(payload.get("project_name", "")).strip(),
+                "project_status": str(payload.get("project_status", "Active")).strip() or "Active",
+                "file_name": str(payload.get("file_name", "")).strip(),
+                "source": str(payload.get("source", "upload")).strip() or "upload",
+                "updated_at": str(payload.get("updated_at", "-")).strip() or "-",
+                "row_count": int(payload.get("row_count", 0) or 0),
+                "has_package_mode": bool(payload.get("has_package_mode", False)),
+                "manual_rows": payload.get("manual_rows", []) or [],
+                "df_all_records": payload.get("df_all_records", []) or [],
+                "po_records": payload.get("po_records", []) or [],
+            }
+        )
+
+    existing_keys = {entry["entry_key"] for entry in entries}
+    for project in list_manual_projects():
+        key = str(project["project_code"]).strip()
+        if key in existing_keys:
+            continue
+        entries.append(
+            {
+                "entry_key": key,
+                "label": project["label"],
+                "project_code": project["project_code"],
+                "project_name": project["project_name"],
+                "project_status": project["project_status"],
+                "file_name": project["project_name"] or project["project_code"],
+                "source": "manual",
+                "updated_at": project["updated_at"],
+                "row_count": len(project.get("rows", [])),
+                "has_package_mode": False,
+                "manual_rows": project.get("rows", []) or [],
+                "df_all_records": [],
+                "po_records": [],
+            }
+        )
+    return sorted(entries, key=lambda item: (item["updated_at"], item["label"].lower()), reverse=True)
+
+
+def resolve_manual_project(value):
+    query = str(value or "").strip().lower()
+    if not query:
+        return None
+    for project in list_manual_projects():
+        haystacks = {
+            project["project_code"].strip().lower(),
+            project["project_name"].strip().lower(),
+            project["label"].strip().lower(),
+        }
+        if query in haystacks:
+            return project
+    return None
+
+
+def resolve_project_library_entry(value):
+    query = str(value or "").strip().lower()
+    if not query:
+        return None
+    for entry in list_project_library_entries():
+        haystacks = {
+            entry["entry_key"].strip().lower(),
+            entry["label"].strip().lower(),
+            entry["project_code"].strip().lower(),
+            entry["project_name"].strip().lower(),
+            entry["file_name"].strip().lower(),
+        }
+        if query in haystacks:
+            return entry
+    return None
+
+
+def save_manual_project_rows(project_code, project_name, project_status, rows):
+    store = load_manual_costing_store()
+    store[str(project_code).strip()] = {
+        "project_name": str(project_name).strip(),
+        "project_status": str(project_status).strip() or "Active",
+        "rows": rows,
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    save_manual_costing_store(store)
+
+
+def delete_manual_project(project_code):
+    store = load_manual_costing_store()
+    key = str(project_code).strip()
+    if key in store:
+        store.pop(key, None)
+        save_manual_costing_store(store)
+
+
+def load_manual_project_into_state(project):
+    if not project:
+        return
+    rows = project.get("rows", []) or project.get("manual_rows", []) or []
+    st.session_state["manual_project_lookup"] = project["label"]
+    st.session_state["manual_project_code"] = project["project_code"]
+    st.session_state["manual_project_name"] = project["project_name"]
+    st.session_state["manual_project_status"] = project["project_status"]
+    st.session_state["manual_costing_rows"] = rows or [blank_manual_costing_row("1")]
+
+
+def open_manual_project_dashboard(project):
+    if not project:
+        return False
+    load_manual_project_into_state(project)
+    manual_rows = sanitize_manual_costing_rows(project.get("rows", []))
+    if not manual_rows:
+        return False
+    df_all = build_manual_costing_dataframe(manual_rows)
+    store_dataset(df_all, project["project_name"], None)
+    return True
+
+
+def open_library_dashboard(entry):
+    if not entry:
+        return False
+    df_all = records_to_dataframe(entry.get("df_all_records", []))
+    po_data = records_to_dataframe(entry.get("po_records", []))
+    if df_all.empty and entry.get("manual_rows"):
+        return open_manual_project_dashboard(entry)
+    if df_all.empty:
+        return False
+    load_manual_project_into_state(entry)
+    store_dataset(df_all, entry.get("file_name") or entry.get("project_name") or entry.get("label"), po_data)
+    return True
+
+
+def build_project_library_workbook(entry):
+    if not entry:
+        return None
+    manual_rows = sanitize_manual_costing_rows(entry.get("manual_rows", []))
+    if manual_rows:
+        return build_manual_costing_workbook_buffer(
+            entry.get("project_code", ""),
+            entry.get("project_name", "") or entry.get("file_name", ""),
+            entry.get("project_status", "Active"),
+            manual_rows,
+        )
+    df_all = records_to_dataframe(entry.get("df_all_records", []))
+    if df_all.empty:
+        return None
+    po_data = records_to_dataframe(entry.get("po_records", []))
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df_all.to_excel(writer, sheet_name="Dataset_Bersih", index=False)
+        if not po_data.empty:
+            po_data.to_excel(writer, sheet_name="List_PO", index=False)
+        summary = pd.DataFrame(
+            [
+                {"Field": "Project", "Value": entry.get("project_name", "") or entry.get("file_name", "")},
+                {"Field": "Project Code", "Value": entry.get("project_code", "")},
+                {"Field": "Status", "Value": entry.get("project_status", "Active")},
+                {"Field": "Source", "Value": "Upload Excel" if entry.get("source") == "upload" else "Input Manual"},
+                {"Field": "Updated At", "Value": entry.get("updated_at", "-")},
+                {"Field": "Rows", "Value": int(entry.get("row_count", 0) or 0)},
+                {"Field": "Package Mode", "Value": "Ya" if entry.get("has_package_mode") else "Tidak"},
+            ]
+        )
+        summary.to_excel(writer, sheet_name="Ringkasan", index=False)
+    return buffer.getvalue()
+
+
+def build_manual_costing_dataframe(rows):
+    manual_df = pd.DataFrame(rows or [])
+    if manual_df.empty:
+        raise ValueError("Belum ada baris costing manual untuk dianalisis.")
+
+    rename_map = {
+        "item_number": "Number",
+        "kategori_asli": "Kategori_Asli",
+        "sub_kategori": "Sub_Kategori",
+        "jenis": "Jenis",
+        "deskripsi": "Deskripsi",
+        "merk": "Merk",
+        "referensi": "Referensi",
+        "jumlah": "Jumlah",
+        "satuan": "Satuan",
+        "bp_unit": "BP_Unit",
+        "jumlah_actual": "Jumlah_Actual",
+        "actual_unit": "Actual_Unit",
+        "up_unit": "UP_Unit",
+        "ket": "Ket",
+        "catatan": "Catatan",
+        "tipe_item": "Tipe_Item",
+        "paket_induk": "Paket_Induk",
+    }
+    manual_df = manual_df.rename(columns=rename_map)
+
+    for column in ["Jumlah", "BP_Unit", "Jumlah_Actual", "Actual_Unit", "UP_Unit"]:
+        if column not in manual_df.columns:
+            manual_df[column] = 0
+        manual_df[column] = pd.to_numeric(manual_df[column], errors="coerce").fillna(0)
+
+    manual_df["Jumlah_Actual"] = manual_df["Jumlah_Actual"].where(manual_df["Jumlah_Actual"] > 0, manual_df["Jumlah"])
+    manual_df["Ext_BP"] = manual_df["Jumlah"] * manual_df["BP_Unit"]
+    manual_df["Ext_Actual"] = manual_df["Jumlah_Actual"] * manual_df["Actual_Unit"]
+    manual_df["Ext_Unit_Price"] = manual_df["Jumlah"] * manual_df["UP_Unit"]
+    manual_df["Kategori"] = manual_df.get("Kategori_Asli", pd.Series(["General"] * len(manual_df))).fillna("General").astype(str).str.strip()
+    manual_df["Number"] = manual_df.get("Number", "").fillna("").astype(str).str.strip()
+    manual_df["Sub_Kategori"] = manual_df.get("Sub_Kategori", "-").fillna("-").astype(str).str.strip().replace({"": "-"})
+    manual_df["Jenis"] = manual_df.get("Jenis", "Material").fillna("Material").astype(str).str.strip().replace({"": "Material"})
+    manual_df["Deskripsi"] = manual_df.get("Deskripsi", "Item").fillna("Item").astype(str).str.strip()
+    manual_df["Merk"] = manual_df.get("Merk", "-").fillna("-").astype(str).str.strip()
+    manual_df["Referensi"] = manual_df.get("Referensi", "-").fillna("-").astype(str).str.strip()
+    manual_df["Satuan"] = manual_df.get("Satuan", "unit").fillna("unit").astype(str).str.strip()
+    manual_df["Catatan"] = manual_df.get("Catatan", "-").fillna("-").astype(str).str.strip().replace({"": "-"})
+    manual_df["Tipe_Item"] = manual_df.get("Tipe_Item", "Item Satuan").fillna("Item Satuan").astype(str).str.strip().replace({"": "Item Satuan"})
+    manual_df["Paket_Induk"] = manual_df.get("Paket_Induk", "").fillna("").astype(str).str.strip()
+    manual_df["Ket"] = np.where(
+        manual_df["Ext_Actual"] > manual_df["Ext_BP"],
+        "STOP",
+        np.where(manual_df["Ext_Actual"] == manual_df["Ext_BP"], "PAS", "OK"),
+    )
+    manual_df.loc[
+        manual_df["Tipe_Item"].eq("Komponen Sepaket") & manual_df["Paket_Induk"].eq(""),
+        "Paket_Induk",
+    ] = manual_df.loc[
+        manual_df["Tipe_Item"].eq("Komponen Sepaket") & manual_df["Paket_Induk"].eq(""),
+        "Kategori",
+    ]
+
+    normalized = normalize_dataframe(manual_df)
+    if "Paket_Induk" not in normalized.columns:
+        normalized["Paket_Induk"] = ""
+    normalized["Paket_Induk"] = normalized["Paket_Induk"].fillna("").astype(str).str.strip()
+    normalized.loc[
+        normalized["Tipe_Item"].eq("Komponen Sepaket") & normalized["Paket_Induk"].eq(""),
+        "Paket_Induk",
+    ] = normalized.loc[
+        normalized["Tipe_Item"].eq("Komponen Sepaket") & normalized["Paket_Induk"].eq(""),
+        "Kategori_Asli",
+    ]
+    normalized["Status_Budget_Bersih"] = np.where(
+        pd.to_numeric(normalized["Selisih_Budget"], errors="coerce").fillna(0) < 0,
+        "Defisit dari Budget",
+        np.where(
+            pd.to_numeric(normalized["Selisih_Budget"], errors="coerce").fillna(0) > 0,
+            "Surplus dari Budget",
+            "On Budget",
+        ),
+    )
+    normalized["Status_UP_Bersih"] = np.where(
+        pd.to_numeric(normalized["Selisih_UP"], errors="coerce").fillna(0) < 0,
+        "Defisit dari UP",
+        np.where(
+            pd.to_numeric(normalized["Selisih_UP"], errors="coerce").fillna(0) > 0,
+            "Surplus dari UP",
+            "On UP",
+        ),
+    )
+    normalized["Is_Scope"] = normalized["Tipe_Item"].fillna("").astype(str).eq("Komponen Sepaket")
+    return normalized
+
+
+def sanitize_manual_costing_rows(rows):
+    clean_rows = []
+    for row in rows:
+        kategori = str(row.get("kategori_asli", "")).strip()
+        deskripsi = str(row.get("deskripsi", "")).strip()
+        if not kategori and not deskripsi:
+            continue
+        clean_rows.append(
+            {
+                "item_number": str(row.get("item_number", "")).strip(),
+                "kategori_asli": kategori or "General",
+                "sub_kategori": str(row.get("sub_kategori", "")).strip() or "-",
+                "jenis": str(row.get("jenis", "Material")).strip() or "Material",
+                "deskripsi": deskripsi or kategori or "Item",
+                "merk": str(row.get("merk", "")).strip() or "-",
+                "referensi": str(row.get("referensi", "")).strip() or "-",
+                "jumlah": float(parse_flexible_number(row.get("jumlah", 0))),
+                "satuan": str(row.get("satuan", "")).strip() or "unit",
+                "bp_unit": float(parse_flexible_number(row.get("bp_unit", 0))),
+                "jumlah_actual": float(parse_flexible_number(row.get("jumlah_actual", 0))),
+                "actual_unit": float(parse_flexible_number(row.get("actual_unit", 0))),
+                "up_unit": float(parse_flexible_number(row.get("up_unit", 0))),
+                "ket": str(row.get("ket", "")).strip() or "OK",
+                "catatan": str(row.get("catatan", "")).strip() or "-",
+                "tipe_item": str(row.get("tipe_item", "")).strip() or "Item Satuan",
+                "paket_induk": str(row.get("paket_induk", "")).strip(),
+            }
+        )
+    return clean_rows
+
+
+def build_manual_editor_dataframe(rows):
+    display_rows = []
+    for row in rows:
+        qty = parse_flexible_number(row.get("jumlah", 0))
+        qty_actual = parse_flexible_number(row.get("jumlah_actual", 0))
+        bp_unit = parse_flexible_number(row.get("bp_unit", 0))
+        actual_unit = parse_flexible_number(row.get("actual_unit", 0))
+        up_unit = parse_flexible_number(row.get("up_unit", 0))
+        effective_qty_actual = qty_actual if qty_actual > 0 else qty
+        ext_bp = qty * bp_unit
+        ext_actual = effective_qty_actual * actual_unit
+        ext_up = qty * up_unit
+        selisih_budget = ext_bp - ext_actual
+        selisih_up = ext_up - ext_actual
+        status_budget = "Defisit dari Budget" if selisih_budget < 0 else "Surplus dari Budget" if selisih_budget > 0 else "On Budget"
+        status_up = "Defisit dari UP" if selisih_up < 0 else "Surplus dari UP" if selisih_up > 0 else "On UP"
+        ket = "STOP" if ext_actual > ext_bp else "PAS" if ext_actual == ext_bp else "OK"
+
+        display_rows.append(
+            {
+                "Number": str(row.get("item_number", "")).strip(),
+                "Kategori": str(row.get("kategori_asli", "")).strip(),
+                "Sub Kategori": str(row.get("sub_kategori", "")).strip(),
+                "Jenis": str(row.get("jenis", "Material")).strip() or "Material",
+                "Deskripsi": str(row.get("deskripsi", "")).strip(),
+                "Brand": str(row.get("merk", "")).strip(),
+                "Reference": str(row.get("referensi", "")).strip(),
+                "Qty": qty,
+                "Unit": str(row.get("satuan", "")).strip() or "unit",
+                "BP": format_manual_money(bp_unit),
+                "Extended BP": format_manual_money(ext_bp),
+                "Qty Actual": qty_actual,
+                "Actual": format_manual_money(actual_unit),
+                "Extended Actual": format_manual_money(ext_actual),
+                "Unit Price": format_manual_money(up_unit),
+                "Extended Unit Price": format_manual_money(ext_up),
+                "Selisih Budget": format_manual_money(abs(selisih_budget)),
+                "Status Budget": status_budget,
+                "Selisih UP": format_manual_money(abs(selisih_up)),
+                "Status UP": status_up,
+                "Ket": ket,
+                "Tipe Item": str(row.get("tipe_item", "Item Satuan")).strip() or "Item Satuan",
+                "Paket Induk": str(row.get("paket_induk", "")).strip(),
+                "Catatan / PO": str(row.get("catatan", "")).strip(),
+            }
+        )
+    return pd.DataFrame(display_rows)
+
+
+def editor_dataframe_to_rows(editor_df):
+    rows = []
+    for row in editor_df.to_dict(orient="records"):
+        rows.append(
+            {
+                "item_number": str(row.get("Number", "")).strip(),
+                "kategori_asli": str(row.get("Kategori", "")).strip(),
+                "sub_kategori": str(row.get("Sub Kategori", "")).strip(),
+                "jenis": str(row.get("Jenis", "Material")).strip() or "Material",
+                "deskripsi": str(row.get("Deskripsi", "")).strip(),
+                "merk": str(row.get("Brand", "")).strip(),
+                "referensi": str(row.get("Reference", "")).strip(),
+                "jumlah": parse_flexible_number(row.get("Qty", 0)),
+                "satuan": str(row.get("Unit", "")).strip() or "unit",
+                "bp_unit": parse_flexible_number(row.get("BP", 0)),
+                "jumlah_actual": parse_flexible_number(row.get("Qty Actual", 0)),
+                "actual_unit": parse_flexible_number(row.get("Actual", 0)),
+                "up_unit": parse_flexible_number(row.get("Unit Price", 0)),
+                "ket": str(row.get("Ket", "")).strip() or "OK",
+                "catatan": str(row.get("Catatan / PO", "")).strip(),
+                "tipe_item": str(row.get("Tipe Item", "Item Satuan")).strip() or "Item Satuan",
+                "paket_induk": str(row.get("Paket Induk", "")).strip(),
+            }
+        )
+    return rows
+
+
 @st.cache_data(show_spinner="Memuat data...")
-def cached_load_file(file_bytes):
-    return load_file(file_bytes)
+def cached_load_file(file_bytes, source_name="Project Costing"):
+    payload = build_normalized_costing_frames(file_bytes, source_name)
+    df_all = payload["frames"]["Dataset_Bersih"].copy()
+    if "Kategori_Internal" in df_all.columns:
+        df_all = df_all.rename(columns={"Kategori_Internal": "Kategori"})
+    if "Kategori_Asli" not in df_all.columns and "Kategori_Display" in df_all.columns:
+        df_all["Kategori_Asli"] = df_all["Kategori_Display"]
+    elif "Kategori_Display" in df_all.columns:
+        kategori_tampil = df_all["Kategori_Display"].fillna("").astype(str).str.strip()
+        kategori_asli = df_all["Kategori_Asli"].fillna("").astype(str).str.strip()
+        df_all["Kategori_Asli"] = kategori_asli.where(kategori_asli.ne(""), kategori_tampil)
+    if "Selisih_Budget_Bersih" in df_all.columns and "Selisih_Budget" not in df_all.columns:
+        df_all["Selisih_Budget"] = df_all["Selisih_Budget_Bersih"]
+    if "Selisih_UP_Bersih" in df_all.columns and "Selisih_UP" not in df_all.columns:
+        df_all["Selisih_UP"] = df_all["Selisih_UP_Bersih"]
+    if "Status_Budget_Bersih" in df_all.columns and "Status_Budget" not in df_all.columns:
+        df_all["Status_Budget"] = df_all["Status_Budget_Bersih"]
+    if "Status_UP_Bersih" in df_all.columns and "Status_UP" not in df_all.columns:
+        df_all["Status_UP"] = df_all["Status_UP_Bersih"]
+    if "Is_Scope" not in df_all.columns:
+        df_all["Is_Scope"] = df_all["Tipe_Item"].fillna("").astype(str).eq("Komponen Sepaket")
+    return df_all
 
 
 @st.cache_data(show_spinner="Membaca data PO...")
@@ -442,15 +1473,17 @@ def render_sidebar():
                 st.image(logo_path, width=190)
         st.markdown(
             """
-            <div style='text-align:center;margin-top:-24px'>
+            <div style='text-align:center;margin-top:-12px'>
                 <div style='font-size:20px;font-weight:900;color:#EAF4FB;line-height:1.2'>PT KRESNA KARYA TEKNOLOGI</div>
             </div>
             """,
             unsafe_allow_html=True,
         )
+        st.markdown("<div style='height:58px'></div>", unsafe_allow_html=True)
         render_live_datetime("compact")
         st.markdown("<hr style='margin:12px 0'>", unsafe_allow_html=True)
         has_data = "df_all" in st.session_state
+        has_package_mode = bool(st.session_state.get("has_package_mode", False))
 
         if has_data:
             df_fin_sb = st.session_state["df_fin"]
@@ -462,36 +1495,30 @@ def render_sidebar():
             classifications = st.multiselect("Klasifikasi", status_options, default=status_options, key="k_status")
             ket = st.selectbox("Status KET", ket_options, key="k_ket")
             st.markdown("<hr>", unsafe_allow_html=True)
-            show_scope = st.toggle("Tampilkan komponen sepaket", True, key="k_scope")
+            if has_package_mode:
+                show_scope = st.toggle("Tampilkan komponen sepaket", True, key="k_scope")
+            else:
+                show_scope = False
         else:
             category = "Semua"
             classifications = []
             ket = "Semua"
-            show_scope = True
-
-        st.markdown(
-            """
-            <div style='font-size:11px;color:#D6EAF8;line-height:1.9'>
-                <b>Panduan warna tabel:</b><br>
-                Ungu: Komponen Sepaket<br>
-                Merah: Overbudget<br>
-                Hijau: Saving / Surplus<br>
-                Oranye: Biaya Tak Terencana<br>
-                Biru: Belum Terealisasi
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+            show_scope = False
         return category, classifications, ket, show_scope
 
 
 def drop_dashboard_headers(df_all):
     data = df_all.copy()
-    category_display = get_display_category(data).fillna("").astype(str).str.strip()
-    canonical_display = data["Kategori"].fillna("").astype(str).str.strip().replace(DISPLAY_CATEGORY_NAMES)
-    desc = data["Deskripsi"].fillna("").astype(str).str.strip()
+    category_display = get_display_category(data).fillna("").astype(str).str.strip().str.upper()
+    canonical_display = data["Kategori"].fillna("").astype(str).str.strip().replace(DISPLAY_CATEGORY_NAMES).str.upper()
+    desc = data["Deskripsi"].fillna("").astype(str).str.strip().str.upper()
+    sub_category = (
+        data["Sub_Kategori"].fillna("").astype(str).str.strip().str.upper()
+        if "Sub_Kategori" in data.columns
+        else __import__("pandas").Series([""] * len(data), index=data.index)
+    )
     header_like_mask = (
-        (desc.eq(category_display) | desc.eq(canonical_display))
+        (desc.eq(category_display) | desc.eq(canonical_display) | desc.eq(sub_category))
         & data["Ext_BP"].fillna(0).eq(0)
         & data["Ext_Actual"].fillna(0).eq(0)
         & data["Ext_Unit_Price"].fillna(0).eq(0)
@@ -501,110 +1528,506 @@ def drop_dashboard_headers(df_all):
 
 def store_dataset(df_all, file_name, po_data=None):
     df_all = drop_dashboard_headers(df_all)
+    has_package = bool(df_all["Tipe_Item"].fillna("").astype(str).eq("Komponen Sepaket").any())
     st.session_state["df_all"] = df_all
     st.session_state["df_fin"] = df_all[df_all["Tipe_Item"].isin(["Item Satuan", "Item Sepaket"])].copy()
     st.session_state["df_scope"] = df_all[df_all["Tipe_Item"] == "Komponen Sepaket"].copy()
     st.session_state["po_data"] = po_data if po_data is not None else None
     st.session_state["file_name"] = file_name
+    st.session_state["has_package_mode"] = has_package
+    st.session_state["dashboard_mode"] = "package" if has_package else "standard"
     reset_action_tracker(file_name)
     return df_all
 
 
+def ensure_manual_workspace_state():
+    if "manual_costing_rows" not in st.session_state:
+        st.session_state["manual_costing_rows"] = [blank_manual_costing_row("1")]
+    st.session_state.setdefault("manual_project_lookup", "")
+    st.session_state.setdefault("manual_project_code", "")
+    st.session_state.setdefault("manual_project_name", "")
+    st.session_state.setdefault("manual_project_status", "Active")
+    st.session_state.setdefault("costing_entry_mode", "upload")
+    st.session_state.setdefault("project_library_show_recent", True)
+
+
+def render_excel_upload_workflow():
+    st.markdown("<div class='entry-section-label'>Upload Workbook</div>", unsafe_allow_html=True)
+    st.markdown(
+        """
+        <div class='upload-top'>
+            <div style='font-size:22px;font-weight:900;color:#1A5276;margin-bottom:8px'>Upload Project Workbook</div>
+            <div style='font-size:14px;color:#5D6D7E;line-height:1.85'>
+                Drag and drop or browse an <b>.xlsx</b> project workbook from your device.<br>
+                The system will read the source file, prepare the costing structure automatically, and open the analysis dashboard without requiring manual rework.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    uploaded = st.file_uploader(
+        "Upload file costing project",
+        type=["xlsx"],
+        key="main_upload",
+        label_visibility="collapsed",
+    )
+    if uploaded is not None:
+        with st.spinner("Memproses file..."):
+            cached_load_file.clear()
+            cached_load_po.clear()
+            file_bytes = uploaded.getvalue()
+            file_name = uploaded.name.replace(".xlsx", "").replace("_", " ").title()
+            df_all = cached_load_file(file_bytes, file_name)
+            po_data = cached_load_po(file_bytes)
+            df_all = store_dataset(df_all, file_name, po_data)
+            save_project_library_entry(
+                entry_key=f"upload::{file_name.strip().lower()}",
+                source="upload",
+                file_name=file_name,
+                df_all=df_all,
+                po_data=po_data,
+                project_name=file_name,
+            )
+            save_upload_history(
+                file_name,
+                file_bytes,
+                df_all,
+                st.session_state["df_fin"],
+                st.session_state["df_scope"],
+            )
+        st.rerun()
+
+
+def render_project_library():
+    entries = list_project_library_entries()
+    if not entries:
+        st.markdown("<div class='manual-history-empty'>Belum ada project yang tersimpan.</div>", unsafe_allow_html=True)
+        return
+
+    default_pick = st.session_state.get("project_library_pick")
+    if not default_pick or not resolve_project_library_entry(default_pick):
+        st.session_state["project_library_pick"] = entries[0]["label"]
+
+    def _fmt_short(dt_value):
+        try:
+            return datetime.fromisoformat(str(dt_value)).strftime("%d %b %Y, %H:%M")
+        except Exception:
+            return str(dt_value or "-")
+
+    def _badge(text, kind):
+        return f"<span class='library-badge {kind}'>{escape(text)}</span>"
+
+    def _status_class(status):
+        value = str(status or "").strip().lower()
+        return {
+            "active": "active",
+            "draft": "draft",
+            "completed": "completed",
+            "archived": "archived",
+        }.get(value, "active")
+
+    def _source_label(entry):
+        return "Upload Excel" if entry.get("source") == "upload" else "Manual Entry"
+
+    def _mode_label(entry):
+        return "Package" if entry.get("has_package_mode") else "Standard"
+
+    search_query = st.text_input(
+        "Search project",
+        value=st.session_state.get("project_library_search", ""),
+        key="project_library_search",
+        placeholder="Cari nama atau kode project",
+    )
+    filtered_entries = entries
+    if search_query.strip():
+        q = search_query.strip().lower()
+        filtered_entries = [
+            entry for entry in filtered_entries
+            if q in str(entry.get("project_name", "")).lower()
+            or q in str(entry.get("project_code", "")).lower()
+            or q in str(entry.get("label", "")).lower()
+        ]
+
+    if filtered_entries:
+        selected_entry = resolve_project_library_entry(st.session_state.get("project_library_pick"))
+        selected_key = selected_entry["entry_key"] if selected_entry else None
+        if not selected_key or all(entry["entry_key"] != selected_key for entry in filtered_entries):
+            st.session_state["project_library_pick"] = filtered_entries[0]["label"]
+        selected_entry = resolve_project_library_entry(st.session_state.get("project_library_pick"))
+    else:
+        selected_entry = None
+
+    st.markdown("<div class='manual-history-title' style='font-size:16px;margin-top:6px'>Project Archive</div>", unsafe_allow_html=True)
+    if not filtered_entries:
+        st.markdown(
+            "<div class='library-empty'><div class='library-empty-title'>No matching projects</div><div>Coba ubah kata kunci pencarian.</div></div>",
+            unsafe_allow_html=True,
+        )
+    for entry in filtered_entries:
+        source_label = _source_label(entry)
+        status_label = entry["project_status"] or "-"
+        package_label = _mode_label(entry)
+        is_selected = bool(selected_entry and selected_entry["entry_key"] == entry["entry_key"])
+        card_class = "project-card active" if is_selected else "project-card"
+        export_workbook = build_project_library_workbook(entry)
+
+        st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
+        card_col, action_col = st.columns([4.4, 2.0], gap="medium")
+        with card_col:
+            st.markdown(
+                (
+                    f"<div class='{card_class}'>"
+                    f"<div class='project-card-title'>{escape(entry['project_name'] or entry['label'])}</div>"
+                    f"<div class='project-card-code'>{escape(entry['project_code'] or 'No code')}</div>"
+                    f"<div class='project-card-sub'>{escape(source_label)} | {escape(package_label)} | {escape(status_label)}</div>"
+                    f"<div class='project-card-sub'>Last updated: {escape(_fmt_short(entry.get('updated_at')))}</div>"
+                    f"<div class='project-card-sub'>{int(entry.get('row_count', 0) or 0):,} rows</div>"
+                    "</div>"
+                ),
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                "Select",
+                key=f"project_library_pick_{entry['entry_key']}",
+                use_container_width=False,
+                type="secondary" if not is_selected else "primary",
+            ):
+                st.session_state["project_library_pick"] = entry["label"]
+                st.rerun()
+        with action_col:
+            st.caption("Project Actions")
+            action_options = ["Open Dashboard", "Open Table", "Delete Project"]
+            selected_action = st.selectbox(
+                "Select action",
+                action_options,
+                key=f"project_library_action_{entry['entry_key']}",
+                label_visibility="collapsed",
+            )
+            run_disabled = selected_action == "Open Table" and not bool(entry.get("manual_rows"))
+            if st.button("Run Action", use_container_width=True, key=f"project_library_run_action_{entry['entry_key']}"):
+                st.session_state["project_library_pick"] = entry["label"]
+                if selected_action == "Open Dashboard":
+                    if open_library_dashboard(entry):
+                        st.rerun()
+                    else:
+                        st.warning("The selected project does not contain a dashboard-ready dataset.")
+                elif selected_action == "Open Table":
+                    if not bool(entry.get("manual_rows")):
+                        st.info("Open Table is available only for worksheet-based projects.")
+                    else:
+                        load_manual_project_into_state(entry)
+                        st.session_state["costing_entry_mode"] = "manual"
+                        st.rerun()
+                elif selected_action == "Delete Project":
+                    delete_project_library_entry(entry["entry_key"])
+                    if st.session_state.get("manual_project_code") == entry.get("project_code"):
+                        st.session_state["manual_project_code"] = ""
+                        st.session_state["manual_project_name"] = ""
+                        st.session_state["manual_project_status"] = "Active"
+                        st.session_state["manual_costing_rows"] = [blank_manual_costing_row("1")]
+                    st.rerun()
+            if run_disabled:
+                st.caption("Open Table is available only for worksheet-based projects.")
+            st.download_button(
+                "Download Excel",
+                data=export_workbook or b"",
+                file_name=f"{(entry.get('project_code') or entry.get('file_name') or 'project')}_manual_costing.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                disabled=not bool(export_workbook),
+                key=f"project_library_download_excel_{entry['entry_key']}",
+            )
+
+
+def render_manual_costing_workflow():
+    ensure_manual_workspace_state()
+    st.markdown(
+        """
+        <div class='manual-intro-card'>
+            <div class='manual-intro-eyebrow'>Costing Worksheet</div>
+            <div class='manual-intro-body'>
+                Use this worksheet to enter costing data directly in the system.
+                Derived values such as <b>Extended BP</b>, <b>Extended Actual</b>, <b>Extended Unit Price</b>,
+                <b>Budget Variance</b>, and <b>Budget Status</b> are calculated automatically.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("<div class='manual-section-title'>Project Setup</div>", unsafe_allow_html=True)
+    with st.container():
+        p1, p2, p3 = st.columns([1.1, 1.7, 0.8], gap="medium")
+        with p1:
+            st.text_input("Kode Project", key="manual_project_code")
+        with p2:
+            st.text_input("Nama Project", key="manual_project_name")
+        with p3:
+            st.selectbox("Status", MANUAL_STATUS_OPTIONS, key="manual_project_status")
+
+    editor_df = build_manual_editor_dataframe(st.session_state["manual_costing_rows"])
+    edited_df = st.data_editor(
+        editor_df,
+        use_container_width=True,
+        hide_index=True,
+        key="manual_costing_editor_streamlit",
+        height=500,
+        num_rows="dynamic",
+        row_height=42,
+        disabled=[
+            "Extended BP",
+            "Extended Actual",
+            "Extended Unit Price",
+            "Selisih Budget",
+            "Status Budget",
+            "Selisih UP",
+            "Status UP",
+            "Ket",
+        ],
+        column_config={
+            "Number": st.column_config.TextColumn("Number", width="small"),
+            "Kategori": st.column_config.TextColumn("Kategori", width="medium"),
+            "Sub Kategori": st.column_config.TextColumn("Sub Kategori", width="medium"),
+            "Jenis": st.column_config.SelectboxColumn("Jenis", options=MANUAL_JENIS_OPTIONS, width="small"),
+            "Deskripsi": st.column_config.TextColumn("Deskripsi", width="large"),
+            "Brand": st.column_config.TextColumn("Brand", width="medium"),
+            "Reference": st.column_config.TextColumn("Reference", width="medium"),
+            "Qty": st.column_config.NumberColumn("Qty", width="small", format="%.2f"),
+            "Unit": st.column_config.TextColumn("Unit", width="small"),
+            "BP": st.column_config.TextColumn("BP", width="medium", help="Input harga satuan budget. Contoh: 200000, 1.200.000, 1,2m"),
+            "Extended BP": st.column_config.TextColumn("Extended BP", width="medium", help="Rumus: Qty x BP"),
+            "Qty Actual": st.column_config.NumberColumn("Qty Actual", width="small", format="%.2f"),
+            "Actual": st.column_config.TextColumn("Actual", width="medium", help="Input harga satuan actual. Contoh: 850000 atau 1,5m"),
+            "Extended Actual": st.column_config.TextColumn("Extended Actual", width="medium", help="Rumus: Qty Actual x Actual"),
+            "Unit Price": st.column_config.TextColumn("Unit Price", width="medium", help="Input harga jual per unit."),
+            "Extended Unit Price": st.column_config.TextColumn("Extended Unit Price", width="medium", help="Rumus: Qty x Unit Price"),
+            "Selisih Budget": st.column_config.TextColumn("Selisih Budget", width="medium", help="Rumus: Extended BP - Extended Actual"),
+            "Status Budget": st.column_config.TextColumn("Status Budget", width="medium", help="Defisit jika negatif, Surplus jika positif, On Budget jika nol"),
+            "Selisih UP": st.column_config.TextColumn("Selisih UP", width="medium", help="Rumus: Extended Unit Price - Extended Actual"),
+            "Status UP": st.column_config.TextColumn("Status UP", width="medium", help="Defisit jika negatif, Surplus jika positif, On UP jika nol"),
+            "Ket": st.column_config.TextColumn("Ket", width="small", help="STOP jika actual melebihi budget, PAS jika sama, OK jika masih di bawah."),
+            "Tipe Item": st.column_config.SelectboxColumn("Tipe Item", options=MANUAL_TIPE_OPTIONS, width="medium"),
+            "Paket Induk": st.column_config.TextColumn("Paket Induk", width="medium"),
+            "Catatan / PO": st.column_config.TextColumn("Catatan / PO", width="large"),
+        },
+    )
+    st.session_state["manual_costing_rows"] = editor_dataframe_to_rows(edited_df)
+
+    st.markdown(
+        "<div class='manual-action-note'>Gunakan <b>Analyze</b> setelah tabel siap agar hasil costing langsung masuk ke dashboard. Jika ada satu row yang salah, cukup edit atau hapus row tersebut langsung di tabel lalu jalankan <b>Analyze</b> lagi.</div>",
+        unsafe_allow_html=True,
+    )
+
+    export_rows = sanitize_manual_costing_rows(st.session_state["manual_costing_rows"])
+    export_ready = bool(export_rows and str(st.session_state.get("manual_project_code", "")).strip() and str(st.session_state.get("manual_project_name", "")).strip())
+    workbook_bytes = None
+    if export_ready:
+        workbook_bytes = build_manual_costing_workbook_buffer(
+            str(st.session_state.get("manual_project_code", "")).strip(),
+            str(st.session_state.get("manual_project_name", "")).strip(),
+            str(st.session_state.get("manual_project_status", "Active")).strip(),
+            export_rows,
+        )
+
+    st.markdown("<div class='manual-toolbar-wrap'>", unsafe_allow_html=True)
+    b1, b2, b3, b4, b5 = st.columns([1, 0.9, 0.95, 1.1, 0.9], gap="small")
+    with b1:
+        if st.button("Load", use_container_width=True):
+            project_ref = (
+                st.session_state.get("manual_project_lookup")
+                or st.session_state.get("manual_project_code")
+                or st.session_state.get("manual_project_name")
+            )
+            selected = resolve_project_library_entry(project_ref)
+            if not selected or not selected.get("manual_rows"):
+                st.warning("Project manual belum ditemukan atau belum memiliki worksheet manual.")
+            else:
+                load_manual_project_into_state(selected)
+                st.rerun()
+    with b2:
+        if st.button("Add Row", use_container_width=True):
+            next_number = len(st.session_state["manual_costing_rows"]) + 1
+            st.session_state["manual_costing_rows"].append(blank_manual_costing_row(str(next_number)))
+            st.rerun()
+    with b3:
+        st.download_button(
+            "Export",
+            data=workbook_bytes or b"",
+            file_name=f"{str(st.session_state.get('manual_project_code', 'manual_costing')).strip() or 'manual_costing'}_manual_costing.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            disabled=not bool(workbook_bytes),
+        )
+    with b4:
+        if st.button("Analyze", type="primary", use_container_width=True):
+            project_code = str(st.session_state.get("manual_project_code", "")).strip()
+            project_name = str(st.session_state.get("manual_project_name", "")).strip()
+            project_status = str(st.session_state.get("manual_project_status", "Active")).strip() or "Active"
+            if not project_code or not project_name:
+                st.warning("Kode Project dan Nama Project wajib diisi.")
+            else:
+                manual_rows = sanitize_manual_costing_rows(st.session_state["manual_costing_rows"])
+                if not manual_rows:
+                    st.warning("Belum ada baris costing manual yang siap dianalisis.")
+                else:
+                    df_all = build_manual_costing_dataframe(manual_rows)
+                    store_dataset(df_all, project_name, None)
+                    st.session_state["manual_project_lookup"] = f"{project_code} - {project_name}"
+                    save_manual_project_rows(project_code, project_name, project_status, manual_rows)
+                    save_project_library_entry(
+                        entry_key=project_code,
+                        source="manual",
+                        file_name=project_name,
+                        df_all=df_all,
+                        po_data=None,
+                        manual_rows=manual_rows,
+                        project_code=project_code,
+                        project_name=project_name,
+                        project_status=project_status,
+                    )
+                    st.rerun()
+    with b5:
+        if st.button("Clear", use_container_width=True):
+            st.session_state["manual_costing_rows"] = [blank_manual_costing_row("1")]
+            st.rerun()
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
 def render_upload_page():
-    left, center, right = st.columns([1, 2, 1])
-    with center:
-        st.markdown("<div style='margin-top:52px'>", unsafe_allow_html=True)
-        logo_path = os.path.join(APP_DIR, "Logo KTT.png")
-        if os.path.exists(logo_path):
+    ensure_manual_workspace_state()
+    st.markdown("<div style='margin-top:30px'></div>", unsafe_allow_html=True)
+    logo_path = os.path.join(APP_DIR, "Logo KTT.png")
+    current_mode = st.session_state.get("costing_entry_mode", "upload")
+    top_left, top_center, top_right = st.columns([1, 2, 1])
+    if os.path.exists(logo_path):
+        with top_center:
             a, b, c = st.columns([1, 1, 1])
             with b:
                 st.image(logo_path, width=120)
-        st.markdown(
-            """
-            <div style='text-align:center;margin:16px 0 22px'>
-                <div style='font-size:28px;font-weight:900;color:#1C2833'>Project Costing Dashboard</div>
-                <div style='font-size:15px;color:#5D6D7E;margin-top:6px'>Unggah file costing proyek untuk menampilkan ringkasan anggaran, realisasi biaya, margin, dan area tindak lanjut secara terstruktur.</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+    with top_center:
+        intro_html = (
+            "<div style='text-align:center;margin:16px 0 22px'>"
+            "<div style='font-size:30px;font-weight:900;color:#13283A;letter-spacing:-.02em'>"
+            "Project Costing Control Center"
+            "</div>"
         )
+        if current_mode == "upload":
+            intro_html += (
+                "<div style='font-size:15px;color:#5D6D7E;margin-top:8px;line-height:1.8'>"
+                "Upload a source costing workbook to review budget position, actual cost, margin, operational insight, "
+                "and follow-up priorities in one structured dashboard."
+                "</div>"
+            )
+        elif current_mode == "library":
+            intro_html += (
+                "<div style='font-size:15px;color:#5D6D7E;margin-top:8px;line-height:1.8'>"
+                "Reopen archived projects, continue to the dashboard, access saved worksheets, "
+                "or download the project workbook from a single archive."
+                "</div>"
+            )
+        intro_html += "</div>"
+        st.markdown(intro_html, unsafe_allow_html=True)
+
+    switch_left, switch_center, switch_right = st.columns([1, 2.4, 1])
+    with switch_center:
         st.markdown(
             """
-            <div class='upload-top'>
-                <div style='font-size:20px;font-weight:800;color:#1A5276;margin-bottom:8px'>Upload File Excel Project</div>
-                <div style='font-size:14px;color:#5D6D7E;line-height:1.8'>
-                    Tarik file atau pilih file <b>.xlsx</b> proyek dari komputer Anda.<br>
-                    Sistem akan membaca file mentah, menyesuaikan struktur datanya untuk kebutuhan dashboard, lalu langsung menampilkan hasil analisis tanpa perlu membuat file baru secara manual.
+            <div class='entry-switch-wrap'>
+                <div class='entry-switch-title'>Workflow Selection</div>
+                <div class='entry-switch-copy'>
+                    Choose how you want to continue: upload a workbook, work from the costing worksheet, or reopen a saved project.
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
-        uploaded = st.file_uploader("Upload file costing project", type=["xlsx"], key="main_upload", label_visibility="collapsed")
-        if uploaded is not None:
-            with st.spinner("Memproses file..."):
-                cached_load_file.clear()
-                cached_load_po.clear()
-                file_bytes = uploaded.getvalue()
-                df_all = cached_load_file(file_bytes)
-                po_data = cached_load_po(file_bytes)
-                file_name = uploaded.name.replace(".xlsx", "").replace("_", " ").title()
-                df_all = store_dataset(df_all, file_name, po_data)
-                save_upload_history(
-                    file_name,
-                    file_bytes,
-                    df_all,
-                    st.session_state["df_fin"],
-                    st.session_state["df_scope"],
-                )
-            st.rerun()
-        st.markdown(
-            "<div style='text-align:center;margin-top:18px;font-size:12px;color:#AAB7B8'>Powered by Starup Vision Technology Integrator</div>",
-            unsafe_allow_html=True,
-        )
+        m1, m2, m3 = st.columns([1, 1, 1], gap="small")
+        with m1:
+            if st.button(
+                "Upload Workbook",
+                type="primary" if current_mode == "upload" else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["costing_entry_mode"] = "upload"
+                st.rerun()
+        with m2:
+            if st.button(
+                "Costing Worksheet",
+                type="primary" if current_mode == "manual" else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["costing_entry_mode"] = "manual"
+                st.rerun()
+        with m3:
+            if st.button(
+                "Project Archive",
+                type="primary" if current_mode == "library" else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["costing_entry_mode"] = "library"
+                st.rerun()
+    st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
+    if current_mode == "upload":
+        left, center, right = st.columns([1, 2, 1])
+        with center:
+            render_excel_upload_workflow()
+    elif current_mode == "library":
+        lib_left, lib_center, lib_right = st.columns([1, 2.4, 1])
+        with lib_center:
+            render_project_library()
+    else:
+        render_manual_costing_workflow()
+    st.markdown(
+        "<div style='text-align:center;margin-top:18px;font-size:12px;color:#AAB7B8'>Powered by Starup Vision Technology Integrator</div>",
+        unsafe_allow_html=True,
+    )
     st.stop()
 
 
 def render_header(file_name):
-    main_col, time_col, action_col, btn_col = st.columns([4.2, 1.7, 1.1, 1])
+    has_package_mode = bool(st.session_state.get("has_package_mode", False))
+    subtitle = (
+        "Dashboard ini menyajikan ringkasan posisi anggaran, realisasi biaya, margin, serta prioritas tindak lanjut "
+        "untuk membantu evaluasi kinerja biaya proyek dan mendukung pengambilan keputusan manajemen secara lebih cepat dan terarah."
+        if has_package_mode
+        else "Dashboard ini menyajikan ringkasan posisi anggaran, realisasi biaya, margin, dan area tindak lanjut "
+        "untuk proyek dengan struktur item satuan tanpa paket harga, sehingga pembacaan biaya lebih fokus pada item aktual dan kategori kerja."
+    )
+    main_col, time_col, action_col = st.columns([4.25, 1.55, 1.2], gap="medium")
     with main_col:
         st.markdown(
-            f"""
-            <div class='hero'>
-                <h1>{file_name}</h1>
-                <p>
-                    Dashboard ini menyajikan ringkasan posisi anggaran, realisasi biaya, margin, serta prioritas tindak lanjut
-                    untuk membantu evaluasi kinerja biaya proyek dan mendukung pengambilan keputusan manajemen secara lebih cepat dan terarah.
-                </p>
-            </div>
-            """,
+            (
+                "<div class='hero'>"
+                f"<h1>{escape(str(file_name))}</h1>"
+                f"<p>{escape(subtitle)}</p>"
+                "</div>"
+            ),
             unsafe_allow_html=True,
         )
     with time_col:
         st.markdown("<div style='margin-top:12px'></div>", unsafe_allow_html=True)
         render_live_datetime("full")
     with action_col:
-        st.markdown("<div style='margin-top:16px'></div>", unsafe_allow_html=True)
+        st.markdown("<div style='margin-top:12px'></div>", unsafe_allow_html=True)
         if "df_fin" in st.session_state and "df_scope" in st.session_state:
             df = st.session_state["df_fin"].copy()
             metrics = compute_metrics(df, st.session_state["df_scope"])
             summary_text = build_executive_summary(file_name, df, metrics)
             st.download_button(
-                "Download Ringkasan",
+                "Download Summary",
                 summary_text.encode("utf-8"),
                 file_name=f"{file_name.replace(' ', '_').lower()}_executive_summary.txt",
                 mime="text/plain",
                 use_container_width=True,
             )
-    with btn_col:
-        st.markdown("<div style='margin-top:16px'></div>", unsafe_allow_html=True)
-        if st.button("Ganti File", use_container_width=True):
-            for key in ["df_all", "df_fin", "df_scope", "po_data", "file_name", "processed_preview", "show_processed_notice"]:
+        if st.button("Exit Project", use_container_width=True):
+            for key in ["df_all", "df_fin", "df_scope", "po_data", "file_name", "processed_preview", "show_processed_notice", "has_package_mode", "dashboard_mode"]:
                 st.session_state.pop(key, None)
             st.rerun()
 
 
 def render_kpis(df, df_fin, df_scope, metrics):
+    has_package_mode = bool(st.session_state.get("has_package_mode", False))
     st.markdown("<div class='section-label'>Angka Utama Proyek</div>", unsafe_allow_html=True)
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.markdown(kpi("Total Budget", format_idr(metrics["total_bp"]), "Biaya yang direncanakan", "blue"), unsafe_allow_html=True)
@@ -656,28 +2079,32 @@ def render_kpis(df, df_fin, df_scope, metrics):
         unsafe_allow_html=True,
     )
     all_stop_df = __import__("pandas").concat([df_fin.copy(), df_scope.copy()], ignore_index=True)
-    package_meta = build_package_meta(all_stop_df)
     stop_total = int((all_stop_df["Ket"] == "STOP").sum())
-    package_stop_note = "Tidak ada paket STOP"
-    has_packaged_stop = False
-    if package_meta:
-        package_notes = []
-        for meta in package_meta.values():
-            package_rows = all_stop_df[
-                (get_display_category(all_stop_df) == meta["category"])
-                & (all_stop_df["Ket"] == "STOP")
-            ]
-            if not package_rows.empty:
-                package_notes.append(f"{meta['category']} ({len(package_rows)} baris paket)")
-        if package_notes:
-            has_packaged_stop = True
-            package_stop_note = "; ".join(package_notes)
+    package_stop_note = "Item berstatus STOP"
+    stop_tone = "red"
+    if has_package_mode:
+        package_meta = build_package_meta(all_stop_df)
+        package_stop_note = "Tidak ada paket STOP"
+        has_packaged_stop = False
+        if package_meta:
+            package_notes = []
+            for meta in package_meta.values():
+                package_rows = all_stop_df[
+                    (get_display_category(all_stop_df) == meta["category"])
+                    & (all_stop_df["Ket"] == "STOP")
+                ]
+                if not package_rows.empty:
+                    package_notes.append(f"{meta['category']} ({len(package_rows)} baris paket)")
+            if package_notes:
+                has_packaged_stop = True
+                package_stop_note = "; ".join(package_notes)
+        stop_tone = "purple" if has_packaged_stop else "red"
     d5.markdown(
         kpi(
             "Status STOP",
-            f"{stop_total} item / baris",
+            f"{stop_total} item / baris" if has_package_mode else f"{stop_total} item",
             package_stop_note,
-            "purple" if has_packaged_stop else "red",
+            stop_tone,
         ),
         unsafe_allow_html=True,
     )
@@ -713,6 +2140,7 @@ def render_alerts(metrics):
 
 
 def render_tab_finance(df, df_all, metrics):
+    has_package_mode = bool(st.session_state.get("has_package_mode", False))
     category_summary = build_category_summary_display(df, df_all)
     margin_table = build_margin_table(df)
     variance_info = build_budget_variance_explanation(metrics)
@@ -776,6 +2204,14 @@ def render_tab_finance(df, df_all, metrics):
             util_color = "#A93226" if row["Utilization"] > 100 else "#1A7A4A"
             gap_color = "#27AE60" if row["Budget_Gap"] >= 0 else "#E74C3C"
             margin_color = "#27AE60" if row["Margin_Value"] >= 0 else "#E74C3C"
+            count_line = f"{int(row.get('Item_Keuangan', row.get('Items', 0)))} item keuangan"
+            if has_package_mode:
+                count_line += (
+                    f" | {int(row.get('Komponen_Sepaket', 0))} komponen sepaket"
+                    f" | {int(row.get('Total_Baris', row.get('Items', 0)))} total baris"
+                )
+            else:
+                count_line += f" | {int(row.get('Total_Baris', row.get('Items', 0)))} total item"
             st.markdown(
                 f"""
                 <div class='status-card' style='border-left-color:{KAT_COLOR.get(row["Kategori"], "#7F8C8D")}'>
@@ -788,9 +2224,7 @@ def render_tab_finance(df, df_all, metrics):
                         Margin: <b style='color:{margin_color}'>{format_idr(abs(row["Margin_Value"]))}</b>
                     </p>
                     <p>
-                        {int(row.get("Item_Keuangan", row.get("Items", 0)))} item keuangan |
-                        {int(row.get("Komponen_Sepaket", 0))} komponen sepaket |
-                        {int(row.get("Total_Baris", row.get("Items", 0)))} total baris
+                        {count_line}
                     </p>
                 </div>
                 """,
@@ -994,10 +2428,10 @@ def render_tab_comparison(file_name, df, df_scope):
         for uploaded in compare_files:
             try:
                 file_bytes = uploaded.getvalue()
-                comp_all = cached_load_file(file_bytes)
+                comp_name = uploaded.name.replace(".xlsx", "").replace("_", " ").title()
+                comp_all = cached_load_file(file_bytes, comp_name)
                 comp_fin = comp_all[comp_all["Tipe_Item"].isin(["Item Satuan", "Item Sepaket"])].copy()
                 comp_scope = comp_all[comp_all["Tipe_Item"] == "Komponen Sepaket"].copy()
-                comp_name = uploaded.name.replace(".xlsx", "").replace("_", " ").title()
                 profiles.append(build_project_profile(comp_name, comp_fin, comp_scope))
             except Exception as exc:
                 st.markdown(alert_box(f"File {uploaded.name} gagal diproses: {exc}", "err"), unsafe_allow_html=True)
@@ -2222,6 +3656,7 @@ def render_tab_lvp(df_all, df_scope):
 
 
 def render_tab_data(df, df_all, df_fin, file_name, show_scope):
+    has_package_mode = bool(st.session_state.get("has_package_mode", False))
     section_title("Data Lengkap")
     st.markdown(
         alert_box(
@@ -2247,18 +3682,6 @@ def render_tab_data(df, df_all, df_fin, file_name, show_scope):
             "application/json",
         )
 
-    st.markdown(
-        """
-        <div style='margin:4px 0 12px'>
-            <span class='data-tag'>Finance review</span>
-            <span class='data-tag'>Accounting follow-up</span>
-            <span class='data-tag'>Project control tracking</span>
-            <span class='data-tag'>Share-ready output</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     base = df_all.copy() if show_scope else df_fin.copy()
     if keyword:
         mask = base["Deskripsi"].str.contains(keyword, case=False, na=False)
@@ -2280,7 +3703,10 @@ def render_tab_data(df, df_all, df_fin, file_name, show_scope):
     if packaged_scope_mask is not None and packaged_scope_mask.any():
         base_display.loc[packaged_scope_mask, "Status_Budget"] = "Surplus dari Budget"
     st.dataframe(style_table(base_display), use_container_width=True, height=580)
-    st.caption(f"{len(base)} baris ({(~base['Is_Scope']).sum()} item keuangan + {base['Is_Scope'].sum()} komponen sepaket)")
+    if has_package_mode:
+        st.caption(f"{len(base)} baris ({(~base['Is_Scope']).sum()} item keuangan + {base['Is_Scope'].sum()} komponen sepaket)")
+    else:
+        st.caption(f"{len(base)} item aktif untuk pembacaan dashboard")
 
     section_title("Riwayat Upload", "teal")
     st.markdown(
@@ -2339,6 +3765,7 @@ def main():
     df_scope = st.session_state["df_scope"]
     po_data = st.session_state.get("po_data")
     file_name = st.session_state.get("file_name", "Project")
+    has_package_mode = bool(st.session_state.get("has_package_mode", False))
 
     df = apply_filters(df_fin, category, classifications, ket)
     metrics = compute_metrics(df, df_scope)
@@ -2347,35 +3774,63 @@ def main():
     render_kpis(df, df_fin, df_scope, metrics)
     render_alerts(metrics)
 
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs(
-        [
-            "Ringkasan Keuangan",
-            "Management Decision",
-            "Comparison Project",
-            "Insight & Tindak Lanjut",
-            "Material vs Jasa",
-            "PO & Dokumen",
-            get_category_display_name("LVP"),
-            "Data Lengkap",
-        ]
-    )
+    if has_package_mode:
+        tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs(
+            [
+                "Ringkasan Keuangan",
+                "Management Decision",
+                "Comparison Project",
+                "Insight & Tindak Lanjut",
+                "Material vs Jasa",
+                "PO & Dokumen",
+                get_category_display_name("LVP"),
+                "Data Lengkap",
+            ]
+        )
 
-    with tab1:
-        render_tab_finance(df, df_all, metrics)
-    with tab2:
-        render_tab_management(file_name, df, df_all, df_scope, metrics)
-    with tab3:
-        render_tab_comparison(file_name, df, df_scope)
-    with tab4:
-        render_tab_insight(file_name, df, df_all, metrics)
-    with tab5:
-        render_tab_material_vs_jasa(df)
-    with tab6:
-        render_tab_po(df, po_data)
-    with tab7:
-        render_tab_lvp(df_all, df_scope)
-    with tab8:
-        render_tab_data(df, df_all, df_fin, file_name, show_scope)
+        with tab1:
+            render_tab_finance(df, df_all, metrics)
+        with tab2:
+            render_tab_management(file_name, df, df_all, df_scope, metrics)
+        with tab3:
+            render_tab_comparison(file_name, df, df_scope)
+        with tab4:
+            render_tab_insight(file_name, df, df_all, metrics)
+        with tab5:
+            render_tab_material_vs_jasa(df)
+        with tab6:
+            render_tab_po(df, po_data)
+        with tab7:
+            render_tab_lvp(df_all, df_scope)
+        with tab8:
+            render_tab_data(df, df_all, df_fin, file_name, show_scope)
+    else:
+        tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
+            [
+                "Ringkasan Keuangan",
+                "Management Decision",
+                "Comparison Project",
+                "Insight & Tindak Lanjut",
+                "Material vs Jasa",
+                "PO & Dokumen",
+                "Data Lengkap",
+            ]
+        )
+
+        with tab1:
+            render_tab_finance(df, df_all, metrics)
+        with tab2:
+            render_tab_management(file_name, df, df_all, df_scope, metrics)
+        with tab3:
+            render_tab_comparison(file_name, df, df_scope)
+        with tab4:
+            render_tab_insight(file_name, df, df_all, metrics)
+        with tab5:
+            render_tab_material_vs_jasa(df)
+        with tab6:
+            render_tab_po(df, po_data)
+        with tab7:
+            render_tab_data(df, df_all, df_fin, file_name, show_scope)
 
     st.markdown(
         "<div class='footer-note'>PT Kresna Karya Teknologi | Powered by Starup Vision Technology Integrator</div>",

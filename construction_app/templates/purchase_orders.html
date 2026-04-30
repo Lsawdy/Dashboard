@@ -1,0 +1,683 @@
+{% extends 'base.html' %}
+{% block title %}Purchase Orders{% endblock %}
+{% block topbar_title %}Purchase Order{% endblock %}
+{% block topbar_subtitle %}Manage, update, filter, and export purchase order records for day-to-day operational control{% endblock %}
+
+{% block content %}
+<section class="card project-browser-panel">
+  <div class="card-head">
+    <div>
+        <h2>Project Purchase Order Explorer</h2>
+        <p>Select a project to review the purchase orders associated with that project more efficiently.</p>
+    </div>
+  </div>
+  <div id="po-project-browser" class="project-browser-grid"></div>
+</section>
+
+<section class="toolbar compact-toolbar">
+  <div class="filter-row">
+    <input id="po-search" class="input" type="text" placeholder="Search document number, supplier, or project..." oninput="debouncedLoadPO()">
+    <select id="po-supplier" class="input" onchange="loadPO()"><option value="all">All suppliers</option></select>
+    <select id="po-project" class="input" onchange="handlePOProjectChange(this.value)"><option value="all">All projects</option></select>
+    <select id="po-status" class="input" onchange="loadPO()">
+      <option value="all">All status</option>
+      <option value="Draft">Draft</option>
+      <option value="Issued">Issued</option>
+      <option value="Partial Delivery">Partial Delivery</option>
+      <option value="Completed">Completed</option>
+      <option value="Cancelled">Cancelled</option>
+    </select>
+    <input id="po-date-from" class="input" type="date" onchange="loadPO()">
+    <input id="po-date-to" class="input" type="date" onchange="loadPO()">
+    <button class="btn btn-ghost" type="button" onclick="resetPOFilters()">Reset Filters</button>
+  </div>
+  <div class="toolbar-actions">
+    <a class="btn btn-ghost" href="{{ url_for('operations_import') }}"><i class="fa-solid fa-file-import"></i> Import Workbook</a>
+    <select id="po-bulk-status" class="input" style="max-width:180px;">
+      <option value="">Bulk status update...</option>
+      <option value="Draft">Draft</option>
+      <option value="Issued">Issued</option>
+      <option value="Partial Delivery">Partial Delivery</option>
+      <option value="Completed">Completed</option>
+      <option value="Cancelled">Cancelled</option>
+    </select>
+    <button class="btn btn-ghost" type="button" onclick="applyBulkPOStatus()"><i class="fa-solid fa-layer-group"></i> Apply Status</button>
+    <select id="po-bulk-delivery" class="input" style="max-width:190px;">
+      <option value="">Bulk delivery update...</option>
+      <option value="Scheduled">Scheduled</option>
+      <option value="On Delivery">On Delivery</option>
+      <option value="Partial Delivery">Partial Delivery</option>
+      <option value="Delivered">Delivered</option>
+      <option value="Delayed">Delayed</option>
+      <option value="Cancelled">Cancelled</option>
+    </select>
+    <button class="btn btn-ghost" type="button" onclick="applyBulkDeliveryStatus()"><i class="fa-solid fa-truck-fast"></i> Apply Delivery</button>
+    <select id="po-bulk-supplier" class="input" style="max-width:190px;">
+      <option value="">Assign supplier...</option>
+    </select>
+    <select id="po-bulk-project" class="input" style="max-width:220px;">
+      <option value="">Assign project...</option>
+    </select>
+    <button class="btn btn-ghost" type="button" onclick="applyBulkAssign()"><i class="fa-solid fa-diagram-project"></i> Apply Assignment</button>
+    <button class="btn btn-ghost" type="button" onclick="downloadSelectedPO('xlsx')"><i class="fa-solid fa-file-export"></i> Download Selected XLSX</button>
+    <button class="btn btn-ghost" type="button" onclick="downloadSelectedPO('csv')"><i class="fa-solid fa-file-csv"></i> Download Selected CSV</button>
+    <button class="btn btn-ghost danger" type="button" onclick="bulkDeletePO()"><i class="fa-solid fa-trash"></i> Delete Selected</button>
+    <button class="btn btn-ghost" type="button" onclick="downloadPO('xlsx')"><i class="fa-solid fa-file-excel"></i> Download Excel</button>
+    <button class="btn btn-ghost" type="button" onclick="downloadPO('csv')"><i class="fa-solid fa-file-csv"></i> Download CSV</button>
+    <button class="btn btn-primary" type="button" onclick="openPOModal()"><i class="fa-solid fa-plus"></i> Add PO</button>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+        <h2>Purchase Order Register</h2>
+        <p id="po-record-count">0 records</p>
+    </div>
+  </div>
+  <div class="table-shell">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th style="width:52px;">
+            <input id="po-select-all" type="checkbox" onchange="toggleAllPO(this.checked)">
+          </th>
+          <th onclick="sortTableColumn('document_no', loadPO)">Document Number <span class="sort-icon">&harr;</span></th>
+          <th>Document Type</th>
+          <th onclick="sortTableColumn('po_date', loadPO)">PO Date <span class="sort-icon">&harr;</span></th>
+          <th onclick="sortTableColumn('supplier_name', loadPO)">Supplier <span class="sort-icon">&harr;</span></th>
+          <th>Project</th>
+          <th>Description</th>
+          <th onclick="sortTableColumn('delivery_date', loadPO)">Delivery Date <span class="sort-icon">&harr;</span></th>
+          <th class="numeric" onclick="sortTableColumn('total_price', loadPO)">Total Value <span class="sort-icon">&harr;</span></th>
+          <th onclick="sortTableColumn('po_status', loadPO)">PO Status <span class="sort-icon">&harr;</span></th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="po-table-body"></tbody>
+    </table>
+  </div>
+</section>
+
+<div class="modal-backdrop hidden" id="po-modal">
+  <div class="modal-panel wide">
+    <div class="modal-head">
+      <h3 id="po-modal-title">Add Purchase Order</h3>
+      <button class="icon-btn" type="button" onclick="closePOModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="po-id">
+      <div class="form-grid two">
+        <label class="field">
+          <span>Nomor Dokumen</span>
+          <input id="po-document-no" class="input" type="text">
+        </label>
+        <label class="field">
+          <span>Jenis Dokumen</span>
+          <select id="po-document-type" class="input">
+            <option>Purchase Order</option>
+            <option>Work Order</option>
+            <option>Service Order</option>
+            <option>Material Request</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Tanggal PO</span>
+          <input id="po-po-date" class="input" type="date">
+        </label>
+        <label class="field">
+          <span>Tanggal Delivery</span>
+          <input id="po-delivery-date" class="input" type="date">
+        </label>
+        <label class="field">
+          <span>Status Pengiriman</span>
+          <select id="po-delivery-status" class="input">
+            <option>Scheduled</option>
+            <option>On Delivery</option>
+            <option>Partial Delivery</option>
+            <option>Delivered</option>
+            <option>Delayed</option>
+            <option>Cancelled</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Nama Supplier</span>
+          <select id="po-supplier-name" class="input"></select>
+        </label>
+        <label class="field">
+          <span>Project</span>
+          <select id="po-project-code" class="input" onchange="syncPOProject()"></select>
+        </label>
+        <label class="field">
+          <span>Kode Project</span>
+          <input id="po-project-code-text" class="input" type="text" readonly>
+        </label>
+        <label class="field">
+          <span>Nama Project</span>
+          <input id="po-project-name" class="input" type="text" readonly>
+        </label>
+        <label class="field">
+          <span>Merk</span>
+          <input id="po-brand" class="input" type="text">
+        </label>
+        <label class="field">
+          <span>Qty</span>
+          <input id="po-qty" class="input" type="number" step="any" min="0" oninput="updatePOTotal()">
+        </label>
+        <label class="field field-full">
+          <span>Deskripsi Barang</span>
+          <input id="po-description" class="input" type="text">
+        </label>
+        <label class="field">
+          <span>Unit</span>
+          <select id="po-unit" class="input"></select>
+        </label>
+        <label class="field">
+          <span>Unit Price</span>
+          <input id="po-unit-price" class="input" type="number" step="any" min="0" oninput="updatePOTotal()">
+        </label>
+        <label class="field">
+          <span>Total Nilai</span>
+          <input id="po-total-price" class="input" type="number" readonly>
+        </label>
+        <label class="field">
+          <span>No. DO</span>
+          <input id="po-do-no" class="input" type="text">
+        </label>
+        <label class="field">
+          <span>Payment Terms</span>
+          <select id="po-payment-terms" class="input">
+            <option>COD</option>
+            <option>Net 7</option>
+            <option>Net 14</option>
+            <option>Net 30</option>
+            <option>Net 45</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Status PO</span>
+          <select id="po-status-form" class="input">
+            <option>Draft</option>
+            <option>Issued</option>
+            <option>Partial Delivery</option>
+            <option>Completed</option>
+            <option>Cancelled</option>
+          </select>
+        </label>
+        <label class="field field-full">
+          <span>Remarks</span>
+          <textarea id="po-remarks" class="input textarea"></textarea>
+        </label>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" type="button" onclick="closePOModal()">Batal</button>
+      <button class="btn btn-primary" type="button" onclick="savePO()">Simpan Purchase Order</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let poRows = [];
+let poProjects = [];
+let poSuppliers = [];
+let poUnits = [];
+let poSearchTimer = null;
+let poEditingId = null;
+let selectedPOIds = new Set();
+let poActiveProject = getQueryParam("project", "all");
+
+function poQueryParams() {
+  return new URLSearchParams({
+    search: document.getElementById("po-search").value,
+    supplier: document.getElementById("po-supplier").value,
+    project: poActiveProject,
+    status: document.getElementById("po-status").value,
+    date_from: document.getElementById("po-date-from").value,
+    date_to: document.getElementById("po-date-to").value,
+    sort: currentSort.column || "created_at",
+    order: currentSort.order || "desc",
+  });
+}
+
+function debouncedLoadPO() {
+  clearTimeout(poSearchTimer);
+  poSearchTimer = setTimeout(loadPO, 250);
+}
+
+function resetPOFilters() {
+  ["po-search", "po-date-from", "po-date-to"].forEach(id => document.getElementById(id).value = "");
+  ["po-supplier", "po-status"].forEach(id => document.getElementById(id).value = "all");
+  poActiveProject = "all";
+  setQueryParam("project", "all");
+  syncSelectValue("po-project", "all");
+  loadPO();
+}
+
+function populatePOOptions() {
+  const supplierFilter = document.getElementById("po-supplier");
+  const projectFilter = document.getElementById("po-project");
+  const supplierForm = document.getElementById("po-supplier-name");
+  const projectForm = document.getElementById("po-project-code");
+  const unitForm = document.getElementById("po-unit");
+  const bulkSupplier = document.getElementById("po-bulk-supplier");
+  const bulkProject = document.getElementById("po-bulk-project");
+  const currentSupplier = supplierFilter.value || "all";
+
+  supplierFilter.innerHTML = `<option value="all">All suppliers</option>` + poSuppliers.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("");
+  projectFilter.innerHTML = `<option value="all">All projects</option>` + poProjects.map(item => `<option value="${escapeHtml(item.project_code)}">${escapeHtml(item.project_name)}</option>`).join("");
+  syncSelectValue("po-supplier", currentSupplier);
+  syncSelectValue("po-project", poActiveProject);
+
+  supplierForm.innerHTML = `<option value="">Select supplier</option>` + poSuppliers.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("");
+  projectForm.innerHTML = `<option value="">Select project</option>` + poProjects.map(item => `<option value="${escapeHtml(item.project_code)}">${escapeHtml(item.project_code)} - ${escapeHtml(item.project_name)}</option>`).join("");
+  unitForm.innerHTML = `<option value="">Select unit</option>` + poUnits.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("");
+  bulkSupplier.innerHTML = `<option value="">Assign supplier...</option>` + poSuppliers.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("");
+  bulkProject.innerHTML = `<option value="">Assign project...</option>` + poProjects.map(item => `<option value="${escapeHtml(item.project_code)}">${escapeHtml(item.project_code)} - ${escapeHtml(item.project_name)}</option>`).join("");
+}
+
+function handlePOProjectChange(projectCode) {
+  poActiveProject = projectCode || "all";
+  setQueryParam("project", poActiveProject);
+  syncSelectValue("po-project", poActiveProject);
+  loadPO();
+}
+
+function syncPOProject() {
+  const code = document.getElementById("po-project-code").value;
+  const found = poProjects.find(item => item.project_code === code);
+  document.getElementById("po-project-code-text").value = found?.project_code || "";
+  document.getElementById("po-project-name").value = found?.project_name || "";
+}
+
+function updatePOTotal() {
+  const qty = parseFloat(document.getElementById("po-qty").value || 0);
+  const price = parseFloat(document.getElementById("po-unit-price").value || 0);
+  document.getElementById("po-total-price").value = (qty * price).toFixed(0);
+}
+
+function buildPOInlineProjectSelect(selectedValue) {
+  const options = [`<option value="">Select project</option>`]
+    .concat(poProjects.map(item => `<option value="${escapeHtml(item.project_code)}" ${item.project_code === (selectedValue || "") ? "selected" : ""}>${escapeHtml(item.project_code)} - ${escapeHtml(item.project_name)}</option>`));
+  return `<select class="inline-control compact" data-field="project_code" onchange="syncPOInlineProject(this)">${options.join("")}</select>`;
+}
+
+function getSelectedPOIds() {
+  return poRows.filter(row => selectedPOIds.has(row.id)).map(row => row.id);
+}
+
+function buildPOInlineSelect(field, values, selectedValue) {
+  const options = values.map(value => `<option value="${escapeHtml(value)}" ${value === (selectedValue || "") ? "selected" : ""}>${escapeHtml(value)}</option>`);
+  return `<select class="inline-control compact" data-field="${field}">${options.join("")}</select>`;
+}
+
+function syncPOInlineProject(selectEl) {
+  const wrapper = selectEl.closest("tr");
+  const code = selectEl.value;
+  const found = poProjects.find(item => item.project_code === code);
+  const target = wrapper.querySelector("[data-project-name]");
+  if (target) target.textContent = found?.project_name || "";
+}
+
+function renderPOTable(rows) {
+  const tbody = document.getElementById("po-table-body");
+  document.getElementById("po-record-count").textContent = `${rows.length} records`;
+  const selectAll = document.getElementById("po-select-all");
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">Belum ada data purchase order. Upload workbook operasional atau klik Add PO untuk mulai mengisi.</td></tr>`;
+    if (selectAll) selectAll.checked = false;
+    return;
+  }
+  tbody.innerHTML = rows.map(row => {
+    const editing = poEditingId === row.id;
+    if (editing) {
+      return `
+        <tr class="row-editing" data-row-id="${row.id}">
+          <td><input type="checkbox" checked disabled></td>
+          <td><input class="inline-control compact mono" data-field="document_no" value="${escapeHtml(row.document_no || "")}"></td>
+          <td>${buildPOInlineSelect("document_type", ["Purchase Order", "Work Order", "Service Order", "Material Request"], row.document_type || "Purchase Order")}</td>
+          <td><input class="inline-control compact" data-field="po_date" type="date" value="${escapeHtml(row.po_date || "")}"></td>
+          <td>${buildPOInlineSelect("supplier_name", ["", ...poSuppliers], row.supplier_name || "")}</td>
+          <td>${buildPOInlineProjectSelect(row.project_code || "")}<div class="muted-text" data-project-name>${escapeHtml(row.project_name || "")}</div></td>
+          <td><input class="inline-control" data-field="item_description" value="${escapeHtml(row.item_description || "")}"></td>
+          <td>
+            <input class="inline-control compact" data-field="delivery_date" type="date" value="${escapeHtml(row.delivery_date || "")}">
+            ${buildPOInlineSelect("delivery_status", ["Scheduled", "On Delivery", "Partial Delivery", "Delivered", "Delayed", "Cancelled"], row.delivery_status || "Scheduled")}
+          </td>
+          <td class="numeric">
+            <input class="inline-control compact" data-field="qty" type="number" step="any" value="${escapeHtml(row.qty || 0)}">
+            <input class="inline-control compact" data-field="unit_price" type="number" step="any" value="${escapeHtml(row.unit_price || 0)}" style="margin-top:8px;">
+          </td>
+          <td>${buildPOInlineSelect("po_status", ["Draft", "Issued", "Partial Delivery", "Completed", "Cancelled"], row.po_status || "Draft")}</td>
+          <td class="inline-actions">
+            <button class="icon-btn" type="button" onclick="saveInlinePO(${row.id})"><i class="fa-solid fa-check"></i></button>
+            <button class="icon-btn" type="button" onclick="cancelInlinePO()"><i class="fa-solid fa-xmark"></i></button>
+          </td>
+        </tr>
+      `;
+    }
+    return `
+      <tr data-row-id="${row.id}">
+        <td><input type="checkbox" ${selectedPOIds.has(row.id) ? "checked" : ""} onchange="togglePOSelection(${row.id}, this.checked)"></td>
+        <td class="mono">${escapeHtml(row.document_no || "-")}</td>
+        <td>${escapeHtml(row.document_type || "-")}</td>
+        <td>${escapeHtml(row.po_date || "-")}</td>
+        <td>${escapeHtml(row.supplier_name || "-")}</td>
+        <td>${escapeHtml(row.project_code || "-")}<div class="muted-text">${escapeHtml(row.project_name || "-")}</div></td>
+        <td>${escapeHtml(row.item_description || "-")}</td>
+        <td>${escapeHtml(row.delivery_date || "-")}<div class="muted-text">${statusBadge(row.delivery_status || "Scheduled")}</div></td>
+        <td class="numeric">${currency(row.total_price)}</td>
+        <td>${statusBadge(row.po_status)}</td>
+        <td class="action-cell">
+          <button class="icon-btn" type="button" onclick="startInlinePO(${row.id})"><i class="fa-solid fa-pen-to-square"></i></button>
+          <button class="icon-btn danger" type="button" onclick="removePO(${row.id})"><i class="fa-solid fa-trash"></i></button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+  if (selectAll) {
+    selectAll.checked = rows.length > 0 && rows.every(row => selectedPOIds.has(row.id));
+  }
+}
+
+async function loadPO() {
+  const response = await fetch(`/api/po?${poQueryParams().toString()}`);
+  const payload = await response.json();
+  poRows = payload.data || [];
+  poProjects = payload.projects || [];
+  poSuppliers = payload.suppliers || [];
+  poUnits = payload.units || [];
+  populatePOOptions();
+  renderProjectExplorer(
+    "po-project-browser",
+    poProjects,
+    poActiveProject,
+    handlePOProjectChange,
+    {
+      allLabel: "Semua Project",
+      emptyMessage: "Belum ada project yang siap ditampilkan di modul PO.",
+      countMap: poActiveProject === "all" ? countByProject(poRows) : {},
+      countSuffix: "PO",
+    }
+  );
+  renderPOTable(poRows);
+}
+
+function togglePOSelection(id, checked) {
+  if (checked) selectedPOIds.add(id);
+  else selectedPOIds.delete(id);
+  const selectAll = document.getElementById("po-select-all");
+  if (selectAll) {
+    selectAll.checked = poRows.length > 0 && poRows.every(row => selectedPOIds.has(row.id));
+  }
+}
+
+function toggleAllPO(checked) {
+  poRows.forEach(row => {
+    if (checked) selectedPOIds.add(row.id);
+    else selectedPOIds.delete(row.id);
+  });
+  renderPOTable(poRows);
+}
+
+function openPOModal() {
+  document.getElementById("po-modal-title").textContent = "Add Purchase Order";
+  document.getElementById("po-id").value = "";
+  document.querySelectorAll("#po-modal .input").forEach(el => { if (!el.readOnly) el.value = ""; });
+  document.getElementById("po-document-type").value = "Purchase Order";
+  document.getElementById("po-status-form").value = "Draft";
+  document.getElementById("po-delivery-status").value = "Scheduled";
+  document.getElementById("po-payment-terms").value = "Net 30";
+  document.getElementById("po-po-date").value = new Date().toISOString().slice(0, 10);
+  document.getElementById("po-modal").classList.remove("hidden");
+}
+
+function closePOModal() {
+  document.getElementById("po-modal").classList.add("hidden");
+}
+
+function startInlinePO(id) {
+  poEditingId = id;
+  renderPOTable(poRows);
+}
+
+function cancelInlinePO() {
+  poEditingId = null;
+  renderPOTable(poRows);
+}
+
+async function saveInlinePO(id) {
+  const row = poRows.find(item => item.id === id);
+  const tr = document.querySelector(`tr[data-row-id="${id}"]`);
+  if (!row || !tr) return;
+  const projectCode = tr.querySelector('[data-field="project_code"]').value;
+  const foundProject = poProjects.find(item => item.project_code === projectCode);
+  const payload = {
+    document_no: tr.querySelector('[data-field="document_no"]').value.trim(),
+    document_type: tr.querySelector('[data-field="document_type"]').value,
+    po_date: tr.querySelector('[data-field="po_date"]').value,
+    delivery_date: tr.querySelector('[data-field="delivery_date"]').value,
+    delivery_status: tr.querySelector('[data-field="delivery_status"]').value,
+    supplier_name: tr.querySelector('[data-field="supplier_name"]').value,
+    project_code: projectCode,
+    project_name: foundProject?.project_name || "",
+    brand: row.brand || "",
+    item_description: tr.querySelector('[data-field="item_description"]').value,
+    qty: parseFloat(tr.querySelector('[data-field="qty"]').value || 0),
+    unit_name: row.unit_name || "",
+    unit_price: parseFloat(tr.querySelector('[data-field="unit_price"]').value || 0),
+    do_no: row.do_no || "",
+    payment_terms: row.payment_terms || "Net 30",
+    po_status: tr.querySelector('[data-field="po_status"]').value,
+    remarks: row.remarks || "",
+  };
+  if (!payload.document_no || !payload.item_description) {
+    toast("Document number and description are required.", "error");
+    return;
+  }
+  const response = await fetch(`/api/po/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const json = await response.json();
+  if (!json.ok) {
+    toast(json.error || "Failed to update PO.", "error");
+    return;
+  }
+  poEditingId = null;
+  toast("Purchase order updated.");
+  loadPO();
+}
+
+async function applyBulkPOStatus() {
+  const status = document.getElementById("po-bulk-status").value;
+  const ids = getSelectedPOIds();
+  if (!status) {
+    toast("Please choose a bulk status first.", "error");
+    return;
+  }
+  if (!ids.length) {
+    toast("Please select at least one PO row.", "error");
+    return;
+  }
+  const response = await fetch("/api/po/bulk-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids, po_status: status }),
+  });
+  const json = await response.json();
+  if (!json.ok) {
+    toast(json.error || "Bulk status update failed.", "error");
+    return;
+  }
+  selectedPOIds.clear();
+  document.getElementById("po-bulk-status").value = "";
+  toast(`Updated ${json.updated_count} PO to ${json.po_status}.`);
+  loadPO();
+}
+
+async function applyBulkDeliveryStatus() {
+  const deliveryStatus = document.getElementById("po-bulk-delivery").value;
+  const ids = getSelectedPOIds();
+  if (!deliveryStatus) {
+    toast("Please choose a delivery status first.", "error");
+    return;
+  }
+  if (!ids.length) {
+    toast("Please select at least one PO row.", "error");
+    return;
+  }
+  const response = await fetch("/api/po/bulk-delivery-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids, delivery_status: deliveryStatus }),
+  });
+  const json = await response.json();
+  if (!json.ok) {
+    toast(json.error || "Bulk delivery update failed.", "error");
+    return;
+  }
+  selectedPOIds.clear();
+  document.getElementById("po-bulk-delivery").value = "";
+  toast(`Updated ${json.updated_count} PO delivery to ${json.delivery_status}.`);
+  loadPO();
+}
+
+async function applyBulkAssign() {
+  const supplierName = document.getElementById("po-bulk-supplier").value;
+  const projectCode = document.getElementById("po-bulk-project").value;
+  const ids = getSelectedPOIds();
+  const project = poProjects.find(item => item.project_code === projectCode);
+  if (!supplierName && !projectCode) {
+    toast("Choose a supplier or a project first.", "error");
+    return;
+  }
+  if (!ids.length) {
+    toast("Please select at least one PO row.", "error");
+    return;
+  }
+  const response = await fetch("/api/po/bulk-assign", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ids,
+      supplier_name: supplierName,
+      project_code: projectCode,
+      project_name: project?.project_name || "",
+    }),
+  });
+  const json = await response.json();
+  if (!json.ok) {
+    toast(json.error || "Bulk assign failed.", "error");
+    return;
+  }
+  selectedPOIds.clear();
+  document.getElementById("po-bulk-supplier").value = "";
+  document.getElementById("po-bulk-project").value = "";
+  toast(`Updated ${json.updated_count} selected PO rows.`);
+  loadPO();
+}
+
+function bulkDeletePO() {
+  const ids = getSelectedPOIds();
+  if (!ids.length) {
+    toast("Please select at least one PO row.", "error");
+    return;
+  }
+  openConfirm(async () => {
+    const response = await fetch("/api/po/bulk-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    const json = await response.json();
+    if (!json.ok) {
+      toast(json.error || "Bulk delete failed.", "error");
+      return;
+    }
+    selectedPOIds.clear();
+    toast(`Deleted ${json.deleted_count} purchase orders.`);
+    loadPO();
+  });
+}
+
+function collectPOPayload() {
+  return {
+    document_no: document.getElementById("po-document-no").value.trim(),
+    document_type: document.getElementById("po-document-type").value,
+    po_date: document.getElementById("po-po-date").value,
+    delivery_date: document.getElementById("po-delivery-date").value,
+    delivery_status: document.getElementById("po-delivery-status").value,
+    supplier_name: document.getElementById("po-supplier-name").value,
+    project_code: document.getElementById("po-project-code-text").value,
+    project_name: document.getElementById("po-project-name").value,
+    brand: document.getElementById("po-brand").value,
+    item_description: document.getElementById("po-description").value,
+    qty: parseFloat(document.getElementById("po-qty").value || 0),
+    unit_name: document.getElementById("po-unit").value,
+    unit_price: parseFloat(document.getElementById("po-unit-price").value || 0),
+    do_no: document.getElementById("po-do-no").value,
+    payment_terms: document.getElementById("po-payment-terms").value,
+    po_status: document.getElementById("po-status-form").value,
+    remarks: document.getElementById("po-remarks").value,
+  };
+}
+
+async function savePO() {
+  const id = document.getElementById("po-id").value;
+  const payload = collectPOPayload();
+  if (!payload.document_no || !payload.item_description) {
+    toast("Document number and description are required.", "error");
+    return;
+  }
+  const method = id ? "PUT" : "POST";
+  const url = id ? `/api/po/${id}` : "/api/po";
+  const response = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const json = await response.json();
+  if (!json.ok) {
+    toast(json.error || "Failed to save PO.", "error");
+    return;
+  }
+  toast("Purchase order saved successfully.");
+  closePOModal();
+  loadPO();
+}
+
+function removePO(id) {
+  openConfirm(async () => {
+    await fetch(`/api/po/${id}`, { method: "DELETE" });
+    toast("Purchase order deleted.");
+    loadPO();
+  });
+}
+
+function downloadPO(fmt) {
+  const params = poQueryParams();
+  params.set("fmt", fmt);
+  window.location = `/api/download/po?${params.toString()}`;
+}
+
+function downloadSelectedPO(fmt) {
+  const ids = getSelectedPOIds();
+  if (!ids.length) {
+    toast("Please select at least one PO row.", "error");
+    return;
+  }
+  const params = poQueryParams();
+  params.set("fmt", fmt);
+  params.set("ids", ids.join(","));
+  window.location = `/api/download/po?${params.toString()}`;
+}
+
+loadPO();
+window.pageRefreshHandler = loadPO;
+registerRealtimePage(["purchase_orders", "projects", "suppliers", "units"], loadPO, 8000);
+</script>
+{% endblock %}

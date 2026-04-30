@@ -1,106 +1,108 @@
-# Dashboard Costing Proyek
+# Project Costing Control Center
 
-Dashboard ini dibuat untuk membantu melihat kondisi proyek dari sisi biaya dengan lebih cepat. File Excel proyek bisa langsung di-upload ke dashboard, lalu data akan dibaca dan disesuaikan agar bisa ditampilkan dalam bentuk ringkasan, grafik, dan insight tindak lanjut.
+Project Costing Control Center adalah dashboard berbasis Streamlit untuk membaca, merangkum, dan menganalisis data costing project secara lebih cepat dan terstruktur. File Excel costing dapat langsung diproses menjadi ringkasan finansial, status biaya, tab analisis, dan insight tindak lanjut tanpa perlu menata ulang data secara manual di Excel.
 
-## Dashboard Ini Bisa Dipakai Untuk Apa
+## Fungsi Utama
 
-- melihat total budget, actual, harga jual, dan margin proyek
-- melihat item yang overbudget, saving, unplanned cost, dan status `STOP`
-- melihat ringkasan per kategori seperti `2 Unit Panel MVP 6,6KV`, `2 Unit Panel LVP 65kA, 4Pole`, `Pekerjaan Jasa`, dan `Others`
-- melihat data material, jasa, PO, dan dokumen pendukung
-- mencatat tindak lanjut di tab `Insight & Tindak Lanjut`
+- menampilkan total budget, total actual, harga jual, selisih budget, dan margin proyek
+- menandai item penting seperti `Overbudget`, `Unplanned Cost`, `Budget Parkir`, `Saving Confirmed`, dan `STOP`
+- mendukung dataset `package-based` dan `non-package`
+- menyediakan workflow `Upload Workbook`, `Costing Worksheet`, dan `Project Archive`
+- menyimpan histori project agar dashboard dan worksheet dapat dibuka kembali
 
-## Cara Menjalankan Dashboard
+## Menjalankan Aplikasi
 
-Jalankan perintah ini dari folder `Dashboard`:
+Jalankan perintah berikut dari folder `Dashboard`:
 
 ```powershell
 streamlit run streamlit_app.py
 ```
 
-Setelah itu browser akan membuka dashboard secara otomatis.
+Setelah itu, Streamlit akan membuka aplikasi melalui browser.
 
-## Cara Menggunakan
+## Alur Penggunaan
 
-1. Buka dashboard.
-2. Upload file Excel costing proyek.
-3. Dashboard akan membaca file dan menyesuaikan data secara otomatis.
-4. Setelah data berhasil dibaca, semua tab dashboard akan tampil.
+### 1. Upload Workbook
 
-Catatan:
-- file mentah bisa langsung di-upload
-- tidak perlu menjalankan file Python biasa seperti `python streamlit_app.py`
-- yang benar adalah `streamlit run streamlit_app.py`
+Gunakan alur ini jika data costing sudah tersedia dalam file Excel.
 
-## Format Data Yang Paling Aman
+1. Buka aplikasi.
+2. Pilih `Upload Workbook`.
+3. Unggah file `.xlsx`.
+4. Sistem akan membaca struktur data, menjalankan normalisasi, lalu menampilkan dashboard analisis secara otomatis.
 
-Dashboard ini paling cocok untuk file costing yang strukturnya mirip dengan dataset proyek yang sudah dipakai sebelumnya, misalnya:
+### 2. Costing Worksheet
 
-- ada kolom deskripsi item
-- ada nilai budget
-- ada nilai actual
-- ada harga jual atau unit price
-- ada kategori / jenis item
-- ada status seperti `OK`, `PAS`, atau `STOP`
+Gunakan alur ini jika data ingin diinput langsung ke dalam sistem.
 
-Kalau ada item paketan, dashboard akan mencoba membaca paket dan komponennya secara otomatis.
+1. Pilih `Costing Worksheet`.
+2. Isi `Kode Project`, `Nama Project`, dan `Status`.
+3. Lengkapi tabel costing.
+4. Klik `Analyze` untuk memproses data dan membuka dashboard.
 
-## Tab Di Dashboard
+### 3. Project Archive
 
-### Ringkasan Keuangan
-Menampilkan angka utama proyek seperti total budget, total actual, harga jual, selisih budget, dan margin proyek.
+Gunakan alur ini untuk membuka kembali project yang sudah pernah diproses.
 
-### Management Decision
-Menampilkan item prioritas yang perlu perhatian lebih cepat, terutama item yang berisiko pada biaya atau realisasi.
+1. Pilih `Project Archive`.
+2. Cari project berdasarkan nama atau kode.
+3. Gunakan aksi yang tersedia, seperti `Open Dashboard`, `Open Table`, atau `Download Excel`.
 
-### Comparison Project
-Menampilkan perbandingan data proyek bila diperlukan.
+## Tab Dashboard
 
-### Insight & Tindak Lanjut
-Menampilkan tabel insight yang bisa di-edit langsung untuk memantau status tindak lanjut.
+- `Ringkasan Keuangan`: menjelaskan indikator utama dan posisi finansial project
+- `Management Decision`: menampilkan area biaya yang perlu perhatian manajerial
+- `Comparison Project`: membandingkan hasil antarproject
+- `Insight & Tindak Lanjut`: menampilkan catatan analitis dan action board
+- `Material vs Jasa`: menunjukkan komposisi biaya material dan jasa
+- `PO & Dokumen`: menampilkan data pendukung pembelian dan dokumen
+- `Data Lengkap`: menampilkan rincian hasil olahan sistem
 
-### Material vs Jasa
-Menampilkan ringkasan item material dan jasa supaya lebih mudah dibaca dari sisi operasional dan biaya.
+Untuk dataset `package-based`, sistem juga menampilkan tab analisis paket agar hubungan antara item paket dan komponennya tetap terbaca tanpa double counting.
 
-### PO & Dokumen
-Menampilkan informasi pembelian, PO, dan dokumen yang berhasil terbaca dari file.
+## Rumus Utama
 
-### Data Lengkap
-Menampilkan data hasil olahan dashboard agar pengguna bisa melihat isi dataset secara lebih detail.
+Dashboard menggunakan beberapa rumus inti berikut:
 
-## File Penting Di Folder Ini
+- `Extended BP = Qty x BP`
+- `Extended Actual = Qty Actual x Actual`
+- `Extended Unit Price = Qty x Unit Price`
+- `Selisih Budget = Total Budget - Total Actual`
+- `Margin Proyek = Harga Jual - Total Actual`
 
-- `streamlit_app.py`
-  file utama untuk menjalankan dashboard
+Karena itu, hasil analisis sangat dipengaruhi oleh kualitas data sumber, terutama pada nilai `Qty`, `BP`, `Qty Actual`, `Actual`, dan `Unit Price`.
 
-- `dashboard_frontend.py`
-  mengatur tampilan dashboard
+## File Utama
 
-- `dashboard_backend.py`
-  mengatur proses baca file, pembersihan data, perhitungan, dan ringkasan
+- `streamlit_app.py`: entry point aplikasi Streamlit
+- `dashboard_frontend.py`: tampilan, layout, dan interaksi antarmuka
+- `dashboard_backend.py`: logika pembacaan data, perhitungan, dan ringkasan analisis
+- `costing_normalizer.py`: normalisasi dataset costing dan pembentukan workbook olahan
+- `project_library_store.json`: penyimpanan library project
+- `dashboard_action_tracker.json`: penyimpanan data insight dan tindak lanjut
 
-- `dashboard_action_tracker.json`
-  menyimpan perubahan status tindak lanjut dari dashboard
+## Dependensi
 
-- `dashboard_upload_history.sqlite`
-  menyimpan riwayat upload file
+File `requirements.txt` pada folder ini disusun untuk kebutuhan aplikasi Streamlit utama. Jika ada workflow atau aplikasi lain di luar alur Streamlit ini, dependensinya dapat dikelola terpisah sesuai kebutuhan.
 
-## Catatan Penting
+Install dependensi dengan:
 
-- jangan upload file proyek yang bersifat rahasia ke tempat publik
-- kalau tampilan tidak berubah setelah ada update, jalankan ulang Streamlit
-- kalau ada file baru dengan format mirip dataset sebelumnya, dashboard biasanya bisa langsung membaca tanpa perlu buat kode baru
+```powershell
+pip install -r requirements.txt
+```
 
-## Jika Terjadi Error
+## Deployment
 
-Beberapa hal yang bisa dicek:
+Untuk deployment melalui Streamlit Community Cloud, gunakan file utama berikut:
 
-- pastikan menjalankan dengan `streamlit run streamlit_app.py`
-- pastikan file Excel tidak rusak
-- pastikan struktur kolom utama masih ada
-- coba upload ulang file
-- kalau perlu, tutup lalu jalankan ulang dashboard
+```text
+streamlit_app.py
+```
 
-## Ringkasnya
+Pastikan hanya file dan data yang memang aman untuk dibagikan yang ikut dimasukkan ke repository atau lingkungan deployment.
 
-Dashboard ini dibuat supaya tim bisa lebih cepat memahami kondisi costing proyek tanpa harus membaca Excel secara manual satu per satu.
+## Catatan
+
+- gunakan file Excel dengan struktur costing yang konsisten agar hasil analisis lebih akurat
+- jangan unggah file rahasia ke lingkungan publik tanpa persetujuan internal
+- jika tampilan belum berubah setelah update, jalankan ulang Streamlit dan refresh browser

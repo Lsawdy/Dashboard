@@ -1,0 +1,319 @@
+{% extends 'base.html' %}
+{% block title %}Operations Data Import{% endblock %}
+{% block topbar_title %}Operations Data Import{% endblock %}
+{% block topbar_subtitle %}Upload one operational workbook per project so purchase orders, inventory, stock, and dashboard reporting stay connected{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Upload Operational Workbook</h2>
+      <p>Use one Excel workbook for each project. If the file contains a costing sheet and a PO list, the system will store the costing snapshot and update the operational modules at the same time. If the file contains only a PO list, the operational modules will still be updated.</p>
+    </div>
+  </div>
+  <div class="form-grid two">
+    <label class="field">
+      <span>Project Reference</span>
+      <input id="import-project-reference" class="input" type="text" list="import-project-list" placeholder="Enter a project code or project name">
+      <datalist id="import-project-list"></datalist>
+    </label>
+    <label class="field">
+      <span>Import Mode</span>
+      <select id="import-mode" class="input">
+        <option value="replace">Replace project data</option>
+        <option value="append">Append to existing project data</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Project Code</span>
+      <input id="import-project-code" class="input" type="text" placeholder="Example: PRJ-004">
+    </label>
+    <label class="field">
+      <span>Project Name</span>
+      <input id="import-project-name" class="input" type="text" placeholder="Example: Karawang Plant Phase 2">
+    </label>
+    <label class="field">
+      <span>Project Status</span>
+      <select id="import-project-status" class="input">
+        <option value="Active">Active</option>
+        <option value="On Hold">On Hold</option>
+        <option value="Completed">Completed</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Workbook File</span>
+      <input id="import-file" class="input" type="file" accept=".xlsx,.xls">
+    </label>
+  </div>
+  <div class="modal-actions">
+    <button class="btn btn-ghost" type="button" onclick="resetImportForm()">Reset Form</button>
+    <button class="btn btn-ghost danger" type="button" onclick="clearImportFile()"><i class="fa-solid fa-xmark"></i> Clear File</button>
+    <button class="btn btn-primary" type="button" onclick="uploadOperationsWorkbook(this)"><i class="fa-solid fa-upload"></i> Upload and Process</button>
+  </div>
+</section>
+
+<div class="two-col-grid">
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Import Result</h2>
+        <p>Summary of the sheets detected and the number of rows loaded into the system.</p>
+      </div>
+    </div>
+    <div id="import-result-empty" class="empty-state">
+      Upload a file to view the processing result.
+    </div>
+    <div id="import-result" class="hidden">
+      <div class="stats-grid compact">
+        <article class="mini-stat accent-blue">
+          <div class="mini-label">PO Rows</div>
+          <div class="mini-value" id="result-po">0</div>
+        </article>
+        <article class="mini-stat accent-teal">
+          <div class="mini-label">Stock Rows</div>
+          <div class="mini-value" id="result-stock">0</div>
+        </article>
+        <article class="mini-stat accent-amber">
+          <div class="mini-label">Master Data Rows</div>
+          <div class="mini-value" id="result-master">0</div>
+        </article>
+        <article class="mini-stat purple">
+          <div class="mini-label">Costing Snapshot</div>
+          <div class="mini-value" id="result-costing">Not Available</div>
+        </article>
+      </div>
+      <div class="section-tools">
+        <div class="muted-text" id="import-result-project">-</div>
+        <div class="muted-text" id="import-result-costing-note">-</div>
+        <button id="import-result-delete-btn" class="btn btn-ghost danger hidden" type="button" onclick="deleteCurrentImportedProject()">
+          <i class="fa-solid fa-trash"></i>
+          <span>Delete Imported Project Data</span>
+        </button>
+      </div>
+      <div class="table-shell">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Sheet</th>
+              <th>Detected As</th>
+              <th class="numeric">Rows</th>
+            </tr>
+          </thead>
+          <tbody id="import-sheet-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Recent Import History</h2>
+        <p>Review the latest uploads so each project can be traced clearly.</p>
+      </div>
+    </div>
+    <div class="table-shell">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Project</th>
+            <th>Source File</th>
+            <th>Mode</th>
+            <th class="numeric">PO</th>
+            <th class="numeric">Stock</th>
+            <th>Costing</th>
+            <th>Uploaded At</th>
+              <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="import-history-body"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let importProjects = [];
+let lastImportedProjectCode = "";
+
+function syncImportProject() {
+  const raw = document.getElementById("import-project-reference").value.trim().toLowerCase();
+  if (!raw) return;
+  const project = importProjects.find(row => {
+    const code = String(row.project_code || "").trim().toLowerCase();
+    const name = String(row.project_name || "").trim().toLowerCase();
+    return raw === code || raw === name || raw === `${code} - ${name}`;
+  });
+  if (!project) return;
+  document.getElementById("import-project-code").value = project.project_code || "";
+  document.getElementById("import-project-name").value = project.project_name || "";
+  document.getElementById("import-project-status").value = project.status || "Active";
+}
+
+function resetImportForm() {
+  document.getElementById("import-project-reference").value = "";
+  document.getElementById("import-project-code").value = "";
+  document.getElementById("import-project-name").value = "";
+  document.getElementById("import-project-status").value = "Active";
+  document.getElementById("import-file").value = "";
+  document.getElementById("import-mode").value = "replace";
+  clearImportResult();
+}
+
+function clearImportFile() {
+  document.getElementById("import-file").value = "";
+  toast("The selected file has been cleared.", "success");
+}
+
+function clearImportResult() {
+  lastImportedProjectCode = "";
+  document.getElementById("import-result").classList.add("hidden");
+  document.getElementById("import-result-empty").classList.remove("hidden");
+  document.getElementById("import-result-project").textContent = "-";
+  document.getElementById("import-result-costing-note").textContent = "-";
+  document.getElementById("import-result-delete-btn").classList.add("hidden");
+}
+
+function renderImportHistory(rows) {
+  const tbody = document.getElementById("import-history-body");
+  if (!(rows || []).length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">No import history is available yet.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map(row => `
+    <tr>
+      <td><strong>${escapeHtml(row.project_name || row.project_code)}</strong><div class="muted-text mono">${escapeHtml(row.project_code || "-")}</div></td>
+      <td>${escapeHtml(row.source_file || "-")}</td>
+      <td>${statusBadge((row.import_mode || "replace").toUpperCase())}</td>
+      <td class="numeric">${numberFormat(row.po_rows || 0)}</td>
+      <td class="numeric">${numberFormat(row.stock_rows || 0)}</td>
+      <td>${statusBadge(row.has_costing_snapshot ? "Available" : "Not Available")}</td>
+      <td>${escapeHtml(row.created_at || "-")}</td>
+      <td>
+        <div class="inline-actions">
+          <button class="btn btn-ghost danger" type="button" onclick="deleteImportedProject('${escapeHtml(row.project_code || "")}')">
+            <i class="fa-solid fa-trash"></i>
+            <span>Delete</span>
+          </button>
+        </div>
+      </td>
+    </tr>
+  `).join("");
+}
+
+function renderImportResult(summary) {
+  lastImportedProjectCode = summary.project_code || "";
+  document.getElementById("import-result-empty").classList.add("hidden");
+  document.getElementById("import-result").classList.remove("hidden");
+  document.getElementById("result-po").textContent = numberFormat(summary.counts.purchase_orders || 0);
+  document.getElementById("result-stock").textContent = numberFormat(summary.counts.stock_transactions || 0);
+  const masterTotal = (summary.counts.items || 0) + (summary.counts.suppliers || 0) + (summary.counts.projects || 0) + (summary.counts.units || 0);
+  document.getElementById("result-master").textContent = numberFormat(masterTotal);
+  document.getElementById("result-costing").textContent = summary.costing?.detected ? (summary.costing?.has_package ? "Package" : "Standard") : "No";
+  document.getElementById("import-result-project").textContent = `${summary.project_code} | ${summary.project_name} | mode: ${summary.import_mode}`;
+  document.getElementById("import-result-costing-note").textContent = summary.costing?.detected
+    ? `Costing sheet detected. Financial rows: ${numberFormat(summary.costing.financial_rows || 0)} | package components: ${numberFormat(summary.costing.component_rows || 0)}`
+    : "This workbook does not produce a costing snapshot. Operational modules are still updated when PO or inventory sheets are detected.";
+  document.getElementById("import-result-delete-btn").classList.remove("hidden");
+  document.getElementById("import-sheet-body").innerHTML = (summary.sheets || []).map(row => `
+    <tr>
+      <td>${escapeHtml(row.sheet_name || "-")}</td>
+      <td>${statusBadge(String(row.sheet_type || "ignored").replaceAll("_", " "))}</td>
+      <td class="numeric">${numberFormat(row.row_count || 0)}</td>
+    </tr>
+  `).join("");
+}
+
+async function loadImportMeta() {
+  const response = await fetch("/api/import/meta");
+  const payload = await response.json();
+  importProjects = payload.projects || [];
+  const costingProjects = new Set((payload.costing_snapshots || []).map(row => row.project_code));
+  const datalist = document.getElementById("import-project-list");
+  datalist.innerHTML = importProjects.map(row => `<option value="${escapeHtml(row.project_code)} - ${escapeHtml(row.project_name)}"></option>`).join("");
+  const historyRows = (payload.history || []).map(row => ({ ...row, has_costing_snapshot: costingProjects.has(row.project_code) }));
+  renderImportHistory(historyRows);
+}
+
+async function deleteImportedProject(projectCode) {
+  if (!projectCode) return;
+  openConfirm(async () => {
+    const response = await fetch(`/api/import/project/${encodeURIComponent(projectCode)}`, { method: "DELETE" });
+    const payload = await response.json();
+    if (!response.ok || !payload.ok) {
+      toast(payload.error || "Gagal menghapus data project.", "error");
+      return;
+    }
+    if (projectCode === lastImportedProjectCode) {
+      clearImportResult();
+    }
+    await loadImportMeta();
+    showUpdateBanner("Data project hasil upload sudah dihapus dari modul operasional.");
+    toast("Data upload project berhasil dihapus.", "success");
+  });
+}
+
+function deleteCurrentImportedProject() {
+  if (!lastImportedProjectCode) {
+    toast("Belum ada project import yang dipilih untuk dihapus.", "error");
+    return;
+  }
+  deleteImportedProject(lastImportedProjectCode);
+}
+
+async function uploadOperationsWorkbook(button) {
+  const fileInput = document.getElementById("import-file");
+  if (!fileInput.files.length) {
+    toast("Pilih file Excel dulu.", "error");
+    return;
+  }
+  const projectCode = document.getElementById("import-project-code").value.trim();
+  const projectName = document.getElementById("import-project-name").value.trim();
+  if (!projectCode || projectCode === "0") {
+    toast("Kode project wajib diisi dan tidak boleh 0.", "error");
+    return;
+  }
+  if (!projectName) {
+    toast("Nama project wajib diisi.", "error");
+    return;
+  }
+  const formData = new FormData();
+  formData.append("file", fileInput.files[0]);
+  formData.append("project_code", projectCode);
+  formData.append("project_name", projectName);
+  formData.append("project_status", document.getElementById("import-project-status").value);
+  formData.append("import_mode", document.getElementById("import-mode").value);
+
+  if (button) button.disabled = true;
+  try {
+    const response = await fetch("/api/import/operations-workbook", {
+      method: "POST",
+      body: formData
+    });
+    const payload = await response.json();
+    if (!response.ok || !payload.ok) {
+      throw new Error(payload.error || "Import gagal diproses.");
+    }
+    renderImportResult(payload.summary);
+    await loadImportMeta();
+    showUpdateBanner("Workbook operasional sudah diproses dan seluruh modul langsung diperbarui.");
+    toast("Import berhasil. Data project langsung terhubung ke costing dan modul operasional.", "success");
+  } catch (error) {
+    toast(error.message || "Import gagal.", "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+loadImportMeta();
+document.getElementById("import-project-reference").addEventListener("change", syncImportProject);
+document.getElementById("import-project-reference").addEventListener("blur", syncImportProject);
+window.pageRefreshHandler = async () => {
+  resetImportForm();
+  await loadImportMeta();
+};
+registerRealtimePage(["purchase_orders", "stock_transactions", "projects", "items", "suppliers", "units", "import_batches", "costing_snapshots"], loadImportMeta, 10000);
+</script>
+{% endblock %}

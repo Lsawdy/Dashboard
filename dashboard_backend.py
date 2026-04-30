@@ -75,6 +75,29 @@ def canonicalize_category(category):
     return text or "General"
 
 
+def pretty_category_name(value):
+    text = str(value or "").strip()
+    if not text:
+        return text
+    mapping = {
+        "OTHERS": "Others",
+        "UNCATEGORIZED": "Uncategorized",
+        "SERVICE & ENGINEERING": "Service & Engineering",
+        "CHILLER PLANT CONTROL": "Chiller Plant Control",
+        "COOLING TOWER CONTROL": "Cooling Tower Control",
+        "CABLING SYSTEM": "Cabling System",
+        "CENTRAL CONTROL": "Central Control",
+        "MAIN CABLE": "Main Cable",
+        "CABLE SUPPORT": "Cable Support",
+        "HARDWARE": "Hardware",
+        "SENSOR": "Sensor",
+    }
+    upper = text.upper()
+    if upper in mapping:
+        return mapping[upper]
+    return text.title() if upper == text else text
+
+
 def make_json_safe(value):
     if isinstance(value, dict):
         return {str(k): make_json_safe(v) for k, v in value.items()}
@@ -111,6 +134,7 @@ def normalize_dataframe(df):
         "Actual": "Actual_Unit",
         "Extended Actual": "Ext_Actual",
         "Extended Unit Price": "Ext_Unit_Price",
+        "Selisih": "Selisih_Budget",
         "Selisih (BP-Actual)": "Selisih_Budget",
         "Selisih (UP-Actual)": "Selisih_UP",
         "Catatan / PO": "Catatan",
@@ -183,19 +207,90 @@ def normalize_dataframe(df):
 
     if not has_category:
         categories = []
+        raw_categories = []
+        sub_categories = []
         current_category = "General"
-        for desc in df["Deskripsi"].fillna("").astype(str):
+        current_raw_category = "General"
+        current_sub_category = "-"
+        bp_series = pd.to_numeric(df.get("Ext_BP", 0), errors="coerce").fillna(0)
+        act_series = pd.to_numeric(df.get("Ext_Actual", 0), errors="coerce").fillna(0)
+        up_series = pd.to_numeric(df.get("Ext_Unit_Price", 0), errors="coerce").fillna(0)
+        header_like_series = (
+            bp_series.eq(0)
+            & act_series.eq(0)
+            & up_series.eq(0)
+            & df["Deskripsi"].fillna("").astype(str).str.strip().ne("")
+        )
+        awaiting_subcategory = False
+        seen_data_after_main = False
+
+        for idx, desc in enumerate(df["Deskripsi"].fillna("").astype(str).str.strip()):
             upper_desc = desc.upper()
-            if "MVP" in upper_desc:
+            ket_value = str(df["Ket"].iat[idx]).strip().upper() if "Ket" in df.columns else ""
+            special_header = upper_desc.startswith("2 UNIT PANEL") or upper_desc in {"PEKERJAAN JASA", "OTHERS"}
+            uppercase_header = desc == upper_desc and ket_value not in {"", "NAN", "<NA>"}
+            header_like = (
+                bool(desc)
+                and bp_series.iat[idx] == 0
+                and act_series.iat[idx] == 0
+                and up_series.iat[idx] == 0
+                and (special_header or uppercase_header)
+            )
+            if header_like:
+                next_header_like = False
+                for scan in range(idx + 1, len(df)):
+                    scan_desc = str(df["Deskripsi"].iat[scan]).strip()
+                    if not scan_desc:
+                        continue
+                    next_header_like = bool(header_like_series.iat[scan]) and scan_desc == scan_desc.upper()
+                    break
+
+                is_main_header = (
+                    special_header
+                    or current_category == "General"
+                    or next_header_like
+                    or upper_desc in {"OTHERS", "SERVICE & ENGINEERING"}
+                    or (seen_data_after_main and len(upper_desc.split()) > 2)
+                )
+
+                if is_main_header:
+                    current_raw_category = pretty_category_name(desc)
+                    current_category = canonicalize_category(current_raw_category)
+                    current_sub_category = "-"
+                    awaiting_subcategory = True
+                    seen_data_after_main = False
+                else:
+                    current_sub_category = pretty_category_name(desc)
+                    awaiting_subcategory = False
+            elif "MVP" in upper_desc and current_category == "General":
+                current_raw_category = desc
                 current_category = "MVP"
-            elif "LVP" in upper_desc:
+            elif "LVP" in upper_desc and current_category == "General":
+                current_raw_category = desc
                 current_category = "LVP"
-            elif "PEKERJAAN JASA" in upper_desc:
+            elif "PEKERJAAN JASA" in upper_desc and current_category == "General":
+                current_raw_category = desc
                 current_category = "Pekerjaan Jasa"
-            elif upper_desc.strip() == "OTHERS":
+            elif upper_desc == "OTHERS" and current_category == "General":
+                current_raw_category = desc
                 current_category = "Others"
-            categories.append(current_category)
+            else:
+                seen_data_after_main = True
+                awaiting_subcategory = False
+
+            row_category = current_raw_category
+            row_sub_category = current_sub_category
+            if row_sub_category == "Central Control":
+                row_category = "Uncategorized"
+
+            categories.append(canonicalize_category(row_category))
+            raw_categories.append(row_category)
+            sub_categories.append(row_sub_category)
         df["Kategori"] = categories
+        if "Kategori_Asli" not in df.columns:
+            df["Kategori_Asli"] = raw_categories
+        if "Sub_Kategori" not in df.columns:
+            df["Sub_Kategori"] = sub_categories
 
     if not has_jenis:
         df["Jenis"] = np.where(df["Kategori"].isin(["Pekerjaan Jasa", "Others"]), "Jasa", "Material")
@@ -205,22 +300,44 @@ def normalize_dataframe(df):
         df["Kategori_Asli"] = raw_category
     else:
         df["Kategori_Asli"] = df["Kategori_Asli"].fillna(raw_category).astype(str).str.strip()
+    if "Sub_Kategori" in df.columns:
+        df["Sub_Kategori"] = df["Sub_Kategori"].fillna("-").astype(str).str.strip().replace({"": "-"})
     df["Kategori"] = raw_category.map(canonicalize_category)
     df["Jenis"] = df["Jenis"].fillna("Material").astype(str).str.strip()
+    if "Sub_Kategori" in df.columns:
+        df.loc[df["Kategori_Asli"].isin(["Service & Engineering", "Others"]), "Jenis"] = "Jasa"
+        df.loc[df["Kategori_Asli"].isin(["Uncategorized", "Chiller Plant Control", "Cooling Tower Control", "Cabling System"]), "Jenis"] = df.loc[
+            df["Kategori_Asli"].isin(["Uncategorized", "Chiller Plant Control", "Cooling Tower Control", "Cabling System"]),
+            "Jenis",
+        ].replace("", "Material")
     df["Ket"] = df["Ket"].fillna("NAN").astype(str).str.strip().str.upper()
     df["Deskripsi"] = df["Deskripsi"].fillna("Item").astype(str).str.strip()
     df["Merk"] = df["Merk"].fillna("-").astype(str).str.strip()
     df["Catatan"] = df["Catatan"].fillna("-").astype(str).str.strip()
 
-    if "Selisih_Budget" not in df.columns or df["Selisih_Budget"].isna().all():
-        df["Selisih_Budget"] = df["Ext_BP"] - df["Ext_Actual"]
+    calc_selisih_budget = df["Ext_BP"] - df["Ext_Actual"]
+    if "Selisih_Budget" not in df.columns:
+        df["Selisih_Budget"] = calc_selisih_budget
     else:
-        df["Selisih_Budget"] = df["Selisih_Budget"].fillna(df["Ext_BP"] - df["Ext_Actual"])
+        current_budget_gap = pd.to_numeric(df["Selisih_Budget"], errors="coerce")
+        if current_budget_gap.isna().all() or (
+            current_budget_gap.fillna(0).abs().sum() == 0 and calc_selisih_budget.fillna(0).abs().sum() > 0
+        ):
+            df["Selisih_Budget"] = calc_selisih_budget
+        else:
+            df["Selisih_Budget"] = current_budget_gap.fillna(calc_selisih_budget)
 
-    if "Selisih_UP" not in df.columns or df["Selisih_UP"].isna().all():
-        df["Selisih_UP"] = df["Ext_Unit_Price"] - df["Ext_Actual"]
+    calc_selisih_up = df["Ext_Unit_Price"] - df["Ext_Actual"]
+    if "Selisih_UP" not in df.columns:
+        df["Selisih_UP"] = calc_selisih_up
     else:
-        df["Selisih_UP"] = df["Selisih_UP"].fillna(df["Ext_Unit_Price"] - df["Ext_Actual"])
+        current_up_gap = pd.to_numeric(df["Selisih_UP"], errors="coerce")
+        if current_up_gap.isna().all() or (
+            current_up_gap.fillna(0).abs().sum() == 0 and calc_selisih_up.fillna(0).abs().sum() > 0
+        ):
+            df["Selisih_UP"] = calc_selisih_up
+        else:
+            df["Selisih_UP"] = current_up_gap.fillna(calc_selisih_up)
 
     if "Status_Budget" not in df.columns:
         df["Status_Budget"] = np.where(df["Selisih_Budget"] < 0, "Defisit dari Budget", "Surplus dari Budget")
@@ -261,22 +378,52 @@ def normalize_dataframe(df):
         ] = "Saving / Surplus"
 
     if not has_tipe_item:
-        section_header = df["Deskripsi"].astype(str).str.upper().isin(
-            ["2 UNIT PANEL MVP 6,6KV", "2 UNIT PANEL LVP 65KA, 4POLE", "PEKERJAAN JASA", "OTHERS"]
+        desc = df["Deskripsi"].fillna("").astype(str).str.strip()
+        raw_cat = df["Kategori_Asli"].fillna("").astype(str).str.strip()
+        zero_all = (
+            df["Ext_BP"].fillna(0).eq(0)
+            & df["Ext_Actual"].fillna(0).eq(0)
+            & df["Ext_Unit_Price"].fillna(0).eq(0)
         )
-        lvp_component = (
-            df["Kategori"].eq("LVP")
-            & (df["Ext_BP"].fillna(0) == 0)
-            & (df["Ext_Actual"].fillna(0) == 0)
-            & (df["Ext_Unit_Price"].fillna(0) == 0)
-            & (~section_header)
-        )
-        df["Is_Scope"] = lvp_component
-        df["Tipe_Item"] = np.select(
-            [lvp_component, df["Kategori"].eq("LVP")],
-            ["Komponen Sepaket", "Item Sepaket"],
-            default="Item Satuan",
-        )
+        header_like = desc.eq(raw_cat) & zero_all
+        ket_blank = df["Ket"].fillna("").astype(str).str.strip().str.upper().isin(["", "NAN", "<NA>"])
+
+        tipe_item = pd.Series(["Item Satuan"] * len(df), index=df.index, dtype="object")
+        is_scope = pd.Series([False] * len(df), index=df.index, dtype="bool")
+
+        idx = 0
+        while idx < len(df):
+            parent_has_value = (
+                df["Ext_BP"].iat[idx] > 0
+                or df["Ext_Actual"].iat[idx] > 0
+                or df["Ext_Unit_Price"].iat[idx] > 0
+            )
+            if parent_has_value:
+                components = []
+                scan = idx + 1
+                while scan < len(df):
+                    if raw_cat.iat[scan] != raw_cat.iat[idx]:
+                        break
+                    if header_like.iat[scan]:
+                        break
+                    if not zero_all.iat[scan]:
+                        break
+                    if not ket_blank.iat[scan]:
+                        break
+                    components.append(scan)
+                    scan += 1
+
+                if components:
+                    tipe_item.iat[idx] = "Item Sepaket"
+                    for comp_idx in components:
+                        tipe_item.iat[comp_idx] = "Komponen Sepaket"
+                        is_scope.iat[comp_idx] = True
+                    idx = scan
+                    continue
+            idx += 1
+
+        df["Is_Scope"] = is_scope
+        df["Tipe_Item"] = tipe_item
 
     if "Utilization_Rate" not in df.columns or df["Utilization_Rate"].isna().all():
         df["Utilization_Rate"] = np.where(
