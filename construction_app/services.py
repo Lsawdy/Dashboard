@@ -14,7 +14,6 @@ from dashboard_backend import (
     build_category_summary,
     build_data_quality_checks,
     build_dataset_specific_insights,
-    build_project_profile,
     build_type_summary,
     compute_metrics,
     format_idr,
@@ -125,8 +124,29 @@ def _prepare_analysis_payload(file_name: str, df_all_input: pd.DataFrame) -> dic
     category_summary = build_category_summary(df_fin)
     type_summary = build_type_summary(df_fin)
     quality_checks, quality_score = build_data_quality_checks(df_all)
-    project_profile = build_project_profile(file_name, df_fin, df_scope)
     insights = build_dataset_specific_insights(file_name, df_fin, metrics)
+    top_risk_category = "-"
+    if not category_summary.empty:
+        risk_view = category_summary.copy()
+        risk_view["_risk_value"] = risk_view["Actual"].fillna(0) - risk_view["Budget"].fillna(0)
+        top_risk_category = str(risk_view.sort_values("_risk_value", ascending=False).iloc[0]["Kategori_Tampil"])
+    project_profile = {
+        "Project": file_name,
+        "Budget": _safe_float(metrics["total_bp"]),
+        "Actual": _safe_float(metrics["total_act"]),
+        "Harga Jual": _safe_float(metrics["total_up"]),
+        "Selisih Budget": _safe_float(metrics["budget_gap"]),
+        "Margin": _safe_float(metrics["margin_value"]),
+        "Margin %": _safe_float(metrics["margin_pct"]),
+        "Utilization %": _safe_float(metrics["utilization"]),
+        "Unplanned Cost": _safe_float(metrics["unplanned_df"]["Ext_Actual"].sum()),
+        "STOP Actual": _safe_float(metrics["stop_df"]["Ext_Actual"].sum()),
+        "Budget Parkir": _safe_float(metrics["pending_df"]["Ext_BP"].sum()),
+        "Jasa Revenue Tertahan": _safe_float(metrics["pending_service_df"]["Ext_Unit_Price"].sum()),
+        "Material Actual 0": _safe_float(metrics["material_zero_df"]["Ext_BP"].sum()),
+        "Top Risk Category": top_risk_category,
+        "Quality Score": _safe_float(quality_score),
+    }
 
     top_overbudget = metrics["overbudget_df"].copy()
     if not top_overbudget.empty:
@@ -371,6 +391,7 @@ def build_manual_costing_workbook_buffer(
     project_name: str,
     project_status: str,
     rows: list[dict],
+    po_rows: list[dict] | None = None,
 ) -> io.BytesIO:
     workbook = openpyxl.Workbook()
     sheet = workbook.active
@@ -528,6 +549,161 @@ def build_manual_costing_workbook_buffer(
             summary[f"B{idx}"].number_format = '#,##0.00'
     summary.column_dimensions["A"].width = 24
     summary.column_dimensions["B"].width = 24
+
+    po_rows = po_rows or []
+    po_sheet = workbook.create_sheet("PO")
+    po_sheet["A1"] = "PO Pendukung"
+    po_sheet["A1"].fill = title_fill
+    po_sheet["A1"].font = title_font
+    po_sheet["A2"] = "Sheet ini dipakai untuk menyimpan dokumen PO/SPK pendukung project."
+    po_sheet["A2"].font = Font(italic=True, color="5B6573")
+    po_headers = [
+        "Document No",
+        "Document Type",
+        "Date",
+        "Supplier",
+        "Deskripsi",
+        "Qty",
+        "Unit Price",
+        "Total Price",
+        "Payment",
+        "Delivery",
+        "Project",
+    ]
+    for col_idx, header in enumerate(po_headers, start=1):
+        cell = po_sheet.cell(row=4, column=col_idx, value=header)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = border
+
+    for row_idx, row in enumerate(po_rows, start=5):
+        values = [
+            str(row.get("document_no", "")).strip(),
+            str(row.get("document_type", "PO")).strip() or "PO",
+            str(row.get("date", "")).strip(),
+            str(row.get("supplier", "")).strip() or "-",
+            str(row.get("deskripsi", "")).strip() or "-",
+            _safe_float(row.get("qty", 0)),
+            _safe_float(row.get("unit_price", 0)),
+            _safe_float(row.get("total_price", 0)),
+            str(row.get("payment", "")).strip() or "-",
+            str(row.get("delivery", "")).strip() or "-",
+            str(row.get("project", project_name)).strip() or project_name,
+        ]
+        for col_idx, value in enumerate(values, start=1):
+            cell = po_sheet.cell(row=row_idx, column=col_idx, value=value)
+            cell.border = border
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+            if col_idx in {6, 7, 8}:
+                cell.number_format = '#,##0.00'
+
+    po_widths = {"A": 22, "B": 14, "C": 14, "D": 22, "E": 36, "F": 10, "G": 14, "H": 16, "I": 18, "J": 18, "K": 22}
+    for col_letter, width in po_widths.items():
+        po_sheet.column_dimensions[col_letter].width = width
+
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+
+def build_project_workbook_buffer(
+    project_name: str,
+    costing_df: pd.DataFrame,
+    po_df: pd.DataFrame | None = None,
+    project_code: str = "",
+    project_status: str = "",
+) -> io.BytesIO:
+    workbook = openpyxl.Workbook()
+    workbook.remove(workbook.active)
+
+    border = Border(
+        left=Side(style="thin", color="D9E2EC"),
+        right=Side(style="thin", color="D9E2EC"),
+        top=Side(style="thin", color="D9E2EC"),
+        bottom=Side(style="thin", color="D9E2EC"),
+    )
+    header_fill = PatternFill("solid", fgColor="16324F")
+    title_fill = PatternFill("solid", fgColor="0F4C81")
+    header_font = Font(color="FFFFFF", bold=True)
+    title_font = Font(color="FFFFFF", bold=True, size=14)
+    soft_fill = PatternFill("solid", fgColor="EFF6FB")
+
+    summary = workbook.create_sheet("Ringkasan")
+    summary["A1"] = "Project Workbook"
+    summary["A1"].fill = title_fill
+    summary["A1"].font = title_font
+    summary_rows = [
+        ("Project Code", project_code),
+        ("Project Name", project_name),
+        ("Status", project_status or "-"),
+        ("Jumlah Baris Costing", int(len(costing_df)) if costing_df is not None else 0),
+        ("Jumlah Baris PO", int(len(po_df)) if po_df is not None else 0),
+    ]
+    for idx, (label, value) in enumerate(summary_rows, start=2):
+        summary[f"A{idx}"] = label
+        summary[f"A{idx}"].fill = soft_fill
+        summary[f"A{idx}"].font = Font(bold=True, color="16324F")
+        summary[f"A{idx}"].border = border
+        summary[f"B{idx}"] = value
+        summary[f"B{idx}"].border = border
+    summary.column_dimensions["A"].width = 24
+    summary.column_dimensions["B"].width = 28
+
+    costing_sheet = workbook.create_sheet("Costing")
+    costing_sheet["A1"] = "Processed Costing"
+    costing_sheet["A1"].fill = title_fill
+    costing_sheet["A1"].font = title_font
+    costing_sheet["A2"] = "Sheet ini menyimpan data costing yang dipakai dashboard."
+    costing_sheet["A2"].font = Font(italic=True, color="5B6573")
+    costing_export = costing_df.copy() if costing_df is not None else pd.DataFrame()
+    if not costing_export.empty:
+        costing_export = costing_export.rename(columns={c: str(c) for c in costing_export.columns})
+        headers = list(costing_export.columns)
+        for col_idx, header in enumerate(headers, start=1):
+            cell = costing_sheet.cell(row=4, column=col_idx, value=header)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = border
+        for row_idx, row in enumerate(costing_export.itertuples(index=False), start=5):
+            for col_idx, value in enumerate(row, start=1):
+                cell = costing_sheet.cell(row=row_idx, column=col_idx, value=value)
+                cell.border = border
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
+        for idx, column in enumerate(headers, start=1):
+            max_len = max(len(str(column)), *(len(str(v)) for v in costing_export[column].head(200).tolist())) if len(costing_export) > 0 else len(str(column))
+            costing_sheet.column_dimensions[get_column_letter(idx)].width = min(max(max_len + 3, 12), 28)
+        costing_sheet.freeze_panes = "A5"
+        costing_sheet.auto_filter.ref = costing_sheet.dimensions
+
+    po_sheet = workbook.create_sheet("PO")
+    po_sheet["A1"] = "PO Pendukung"
+    po_sheet["A1"].fill = title_fill
+    po_sheet["A1"].font = title_font
+    po_sheet["A2"] = "Sheet ini menyimpan data PO/SPK yang terhubung ke project."
+    po_sheet["A2"].font = Font(italic=True, color="5B6573")
+    po_export = po_df.copy() if po_df is not None else pd.DataFrame()
+    if not po_export.empty:
+        po_export = po_export.rename(columns={c: str(c) for c in po_export.columns})
+        headers = list(po_export.columns)
+        for col_idx, header in enumerate(headers, start=1):
+            cell = po_sheet.cell(row=4, column=col_idx, value=header)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = border
+        for row_idx, row in enumerate(po_export.itertuples(index=False), start=5):
+            for col_idx, value in enumerate(row, start=1):
+                cell = po_sheet.cell(row=row_idx, column=col_idx, value=value)
+                cell.border = border
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
+        for idx, column in enumerate(headers, start=1):
+            max_len = max(len(str(column)), *(len(str(v)) for v in po_export[column].head(200).tolist())) if len(po_export) > 0 else len(str(column))
+            po_sheet.column_dimensions[get_column_letter(idx)].width = min(max(max_len + 3, 12), 28)
+        po_sheet.freeze_panes = "A5"
+        po_sheet.auto_filter.ref = po_sheet.dimensions
 
     buffer = io.BytesIO()
     workbook.save(buffer)
