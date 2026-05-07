@@ -431,6 +431,7 @@ def build_normalized_costing_frames(file_bytes: bytes, source_name: str = "Proje
     df[["Insight_Kondisi", "Insight_Interpretasi", "Insight_Tindak_Lanjut"]] = insight_values
 
     dataset_cols = [
+        "Project",
         "Tipe_Item",
         "Kategori_Tampil",
         "Kategori",

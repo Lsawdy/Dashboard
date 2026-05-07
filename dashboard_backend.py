@@ -6,10 +6,23 @@ import pandas as pd
 
 
 IDR_M = 1_000_000
+PRIMARY_COSTING_HEADERS = [
+    "Jumlah",
+    "Satuan",
+    "BP",
+    "Extended BP",
+    "Jumlah Actual",
+    "Actual",
+    "Extended Actual",
+    "Ket",
+    "Selisih",
+    "Unit Price",
+    "Extended Unit Price",
+]
 
 
 def read_excel_smart(file_bytes, sheet_name=0, header_keywords=None):
-    header_keywords = header_keywords or ["Deskripsi", "Extended BP", "Document No", "Ext_BP"]
+    header_keywords = header_keywords or ["Deskripsi", "Extended BP", "Document No", "Ext_BP", *PRIMARY_COSTING_HEADERS]
     raw = pd.read_excel(BytesIO(file_bytes), sheet_name=sheet_name, header=None)
     header_row = None
     for idx in range(min(12, len(raw))):
@@ -48,6 +61,140 @@ def format_idr(value):
     if abs(value) >= 1_000_000:
         return f"Rp {value / 1e6:,.1f} jt"
     return f"Rp {value:,.0f}"
+
+
+def numeric_series(df, column, default=0.0):
+    if column in df.columns:
+        return pd.to_numeric(df[column], errors="coerce").fillna(default).astype(float)
+    return pd.Series(default, index=df.index, dtype=float).astype(float)
+
+
+def add_forecast_columns(df):
+    data = df.copy()
+    if data.empty:
+        for column in [
+            "Forecast_Actual",
+            "Forecast_Budget_Gap",
+            "Forecast_Margin_Rp",
+            "Forecast_Margin_Pct",
+            "Forecast_Utilization",
+            "Forecast_Additional_Cost",
+            "Forecast_Status",
+            "Forecast_Confidence",
+            "Forecast_Method",
+            "Forecast_Risk",
+            "Forecast_Risk_Score",
+        ]:
+            data[column] = []
+        return data
+
+    qty = numeric_series(data, "Jumlah")
+    qty_actual_raw = pd.to_numeric(data["Jumlah_Actual"], errors="coerce") if "Jumlah_Actual" in data.columns else pd.Series(np.nan, index=data.index)
+    bp_unit = numeric_series(data, "BP_Unit")
+    actual_unit = numeric_series(data, "Actual_Unit")
+    ext_bp = numeric_series(data, "Ext_BP")
+    ext_actual = numeric_series(data, "Ext_Actual")
+    ext_up = numeric_series(data, "Ext_Unit_Price")
+    ket = data.get("Ket", pd.Series("", index=data.index)).fillna("").astype(str).str.strip().str.upper()
+    catatan = data.get("Catatan", pd.Series("", index=data.index)).fillna("").astype(str).str.strip()
+    status_realisasi = data.get("Status_Realisasi", pd.Series("", index=data.index)).fillna("").astype(str).str.strip()
+
+    inferred_qty_actual = pd.Series(np.nan, index=data.index, dtype=float)
+    infer_mask = qty_actual_raw.fillna(0).le(0) & ext_actual.gt(0) & actual_unit.gt(0)
+    inferred_qty_actual.loc[infer_mask] = (ext_actual.loc[infer_mask] / actual_unit.loc[infer_mask]).clip(lower=0)
+    effective_qty_actual = qty_actual_raw.where(qty_actual_raw.fillna(0) > 0, inferred_qty_actual).fillna(0)
+    effective_qty_actual = effective_qty_actual.where(qty.le(0), effective_qty_actual.clip(upper=qty))
+
+    remaining_qty = (qty - effective_qty_actual.clip(lower=0)).clip(lower=0)
+    projected_unit_cost = actual_unit.where(actual_unit > 0, bp_unit)
+    run_rate_forecast = ext_actual + (remaining_qty * projected_unit_cost)
+
+    untouched_mask = (ext_bp > 0) & (ext_actual <= 0) & ket.ne("STOP")
+    partial_mask = (qty > 0) & (effective_qty_actual > 0) & (effective_qty_actual < qty) & (projected_unit_cost > 0) & ket.ne("STOP")
+    partial_input_mask = partial_mask & qty_actual_raw.fillna(0).gt(0)
+    partial_inferred_mask = partial_mask & ~qty_actual_raw.fillna(0).gt(0)
+    complete_mask = (qty > 0) & (effective_qty_actual >= qty) & ext_actual.gt(0)
+    stop_mask = ket.eq("STOP")
+    unplanned_mask = (ext_bp <= 0) & (ext_actual > 0)
+    has_progress_signal = status_realisasi.ne("") & ~status_realisasi.str.contains("belum", case=False, na=False)
+    has_po_signal = catatan.ne("") & ~catatan.str.upper().isin(["-", "NAN"])
+    committed_baseline_mask = untouched_mask & (has_progress_signal | has_po_signal)
+    validation_mask = untouched_mask & ~committed_baseline_mask
+
+    forecast_actual = ext_actual.copy()
+    forecast_actual = forecast_actual.where(~committed_baseline_mask, ext_bp)
+    forecast_actual = forecast_actual.where(~partial_mask, run_rate_forecast)
+    forecast_actual = forecast_actual.clip(lower=ext_actual)
+
+    forecast_budget_gap = ext_bp - forecast_actual
+    forecast_margin_rp = ext_up - forecast_actual
+    forecast_margin_pct = np.where(ext_up > 0, (forecast_margin_rp / ext_up) * 100, np.nan)
+    forecast_utilization = np.where(ext_bp > 0, (forecast_actual / ext_bp) * 100, np.nan)
+    forecast_additional_cost = forecast_actual - ext_actual
+
+    forecast_status = np.select(
+        [
+            validation_mask,
+            unplanned_mask,
+            (ext_bp > 0) & (forecast_budget_gap < 0),
+            (ext_bp > 0) & (forecast_budget_gap > 0),
+            ext_bp > 0,
+        ],
+        [
+            "Butuh Validasi",
+            "Forecast Unplanned Cost",
+            "Forecast Defisit",
+            "Forecast Surplus",
+            "Forecast On Budget",
+        ],
+        default="Monitoring",
+    )
+
+    forecast_confidence = np.select(
+        [validation_mask, partial_input_mask | complete_mask, partial_inferred_mask | committed_baseline_mask | stop_mask | unplanned_mask],
+        ["Low", "High", "Medium"],
+        default="Medium",
+    )
+
+    forecast_method = np.select(
+        [stop_mask, partial_input_mask, partial_inferred_mask, committed_baseline_mask, validation_mask, unplanned_mask],
+        [
+            "STOP / current actual",
+            "Run-rate from actual qty",
+            "Run-rate from inferred qty",
+            "Budget baseline with PO/progress signal",
+            "Needs validation before baseline",
+            "Current actual only",
+        ],
+        default="Current actual",
+    )
+
+    risk_score = pd.Series(0.0, index=data.index)
+    risk_score += np.where(stop_mask, 30, 0)
+    risk_score += np.where(unplanned_mask, 30, 0)
+    risk_score += np.where(validation_mask, 25, 0)
+    risk_score += np.where((ext_bp > 0) & (forecast_budget_gap < 0), 35, 0)
+    risk_score += np.where((ext_up > 0) & pd.Series(forecast_margin_pct, index=data.index).fillna(100).lt(15), 15, 0)
+    risk_score += np.where(forecast_additional_cost > 0, (forecast_additional_cost / 10_000_000).clip(upper=20), 0)
+
+    forecast_risk = np.select(
+        [risk_score >= 60, risk_score >= 30],
+        ["High", "Medium"],
+        default="Low",
+    )
+
+    data["Forecast_Actual"] = forecast_actual
+    data["Forecast_Budget_Gap"] = forecast_budget_gap
+    data["Forecast_Margin_Rp"] = forecast_margin_rp
+    data["Forecast_Margin_Pct"] = forecast_margin_pct
+    data["Forecast_Utilization"] = forecast_utilization
+    data["Forecast_Additional_Cost"] = forecast_additional_cost
+    data["Forecast_Status"] = forecast_status
+    data["Forecast_Confidence"] = forecast_confidence
+    data["Forecast_Method"] = forecast_method
+    data["Forecast_Risk"] = forecast_risk
+    data["Forecast_Risk_Score"] = risk_score.round(1)
+    return data
 
 
 def short_label(desc, category="", item_type="", max_len=38):
@@ -131,6 +278,7 @@ def normalize_dataframe(df):
     rename_map = {
         "BP": "BP_Unit",
         "Extended BP": "Ext_BP",
+        "Jumlah Actual": "Jumlah_Actual",
         "Actual": "Actual_Unit",
         "Extended Actual": "Ext_Actual",
         "Extended Unit Price": "Ext_Unit_Price",
@@ -141,6 +289,7 @@ def normalize_dataframe(df):
         "Qty Budget": "Jumlah",
         "Qty Actual": "Jumlah_Actual",
         "Harga Satuan BP": "BP_Unit",
+        "Harga Satuan Actual": "Actual_Unit",
         "Unit Price": "UP_Unit",
         "Sub Kategori": "Sub_Kategori",
         "Status Realisasi": "Status_Realisasi",
@@ -705,12 +854,22 @@ def style_table(df):
         "Ext_BP",
         "Ext_Actual",
         "Ext_Unit_Price",
+        "Forecast_Actual",
+        "Forecast_Additional_Cost",
+        "Forecast_Status",
+        "Forecast_Confidence",
         "Selisih_Budget",
+        "Forecast_Budget_Gap",
         "Status_Budget",
         "Selisih_UP",
+        "Forecast_Margin_Rp",
+        "Forecast_Margin_Pct",
         "Status_UP",
         "Klasifikasi",
         "Utilization_Rate",
+        "Forecast_Utilization",
+        "Forecast_Method",
+        "Forecast_Risk",
         "Ket",
         "Potential_Source",
         "Potential_Saving_Flag",
@@ -723,10 +882,20 @@ def style_table(df):
     def highlight(row):
         item_type = row.get("Tipe_Item", "")
         status = row.get("Klasifikasi", "")
+        forecast_status = str(row.get("Forecast_Status", "")).strip()
+        forecast_risk = str(row.get("Forecast_Risk", "")).strip()
         if item_type == "Komponen Sepaket":
             return ["background:#EDE7F6;color:#4A235A"] * len(row)
         if item_type == "Item Sepaket":
             return ["background:#F5EEF8"] * len(row)
+        if forecast_status == "Butuh Validasi":
+            return ["background:#FCF3CF"] * len(row)
+        if forecast_risk == "High":
+            return ["background:#FADBD8"] * len(row)
+        if forecast_status == "Forecast Defisit":
+            return ["background:#FDEDEC"] * len(row)
+        if forecast_status == "Forecast Surplus":
+            return ["background:#EAFAF1"] * len(row)
         if status == "Overbudget":
             return ["background:#FADBD8"] * len(row)
         if status == "Saving / Surplus":
@@ -739,15 +908,30 @@ def style_table(df):
 
     fmt = {
         c: "Rp {:,.0f}"
-        for c in ["Ext_BP", "Ext_Actual", "Ext_Unit_Price", "Selisih_Budget", "Selisih_UP"]
+        for c in [
+            "Ext_BP",
+            "Ext_Actual",
+            "Ext_Unit_Price",
+            "Forecast_Actual",
+            "Forecast_Additional_Cost",
+            "Selisih_Budget",
+            "Forecast_Budget_Gap",
+            "Selisih_UP",
+            "Forecast_Margin_Rp",
+        ]
         if c in data.columns
     }
     if "Utilization_Rate" in data.columns:
         fmt["Utilization_Rate"] = "{:.1f}%"
+    if "Forecast_Utilization" in data.columns:
+        fmt["Forecast_Utilization"] = "{:.1f}%"
+    if "Forecast_Margin_Pct" in data.columns:
+        fmt["Forecast_Margin_Pct"] = "{:.1f}%"
     return data.style.apply(highlight, axis=1).format(fmt, na_rep="-")
 
 
 def compute_metrics(df, df_scope):
+    forecast_df = add_forecast_columns(df)
     all_df = pd.concat([df.copy(), df_scope.copy()], ignore_index=True, sort=False)
     budget_status = (
         all_df["Status_Budget_Bersih"].fillna("").astype(str).str.strip()
@@ -764,6 +948,12 @@ def compute_metrics(df, df_scope):
     utilization = (total_act / total_bp * 100) if total_bp > 0 else 0
     margin_value = (df["Ext_Unit_Price"] - df["Ext_Actual"]).sum()
     margin_pct = (margin_value / total_up * 100) if total_up > 0 else 0
+    forecast_total_act = forecast_df["Forecast_Actual"].sum()
+    forecast_budget_gap = total_bp - forecast_total_act
+    forecast_utilization = (forecast_total_act / total_bp * 100) if total_bp > 0 else 0
+    forecast_margin_value = total_up - forecast_total_act
+    forecast_margin_pct = (forecast_margin_value / total_up * 100) if total_up > 0 else 0
+    forecast_additional_cost = forecast_total_act - total_act
 
     pending_df = df[(df["Ext_BP"] > 0) & (df["Ext_Actual"] == 0) & (df["Ket"] != "STOP")].copy()
     pending_service_df = pending_df[pending_df["Jenis"] == "Jasa"].copy()
@@ -778,6 +968,15 @@ def compute_metrics(df, df_scope):
     saving_mask = ((df["Ext_BP"] > 0) & (df["Ext_Actual"] > 0) & (selisih_budget_fin > 0))
     saving_df = df[saving_mask].copy()
     follow_up_df = df[df["Potential_Saving_Flag"].isin(["No Saving", "Additional Cost", "Potential Saving Review"])].copy()
+    forecast_overbudget_df = forecast_df[(forecast_df["Ext_BP"] > 0) & (forecast_df["Forecast_Budget_Gap"] < 0)].copy()
+    forecast_margin_risk_df = forecast_df[
+        (forecast_df["Ext_Unit_Price"] > 0)
+        & (pd.to_numeric(forecast_df["Forecast_Margin_Pct"], errors="coerce").fillna(100) < 15)
+    ].copy()
+    forecast_high_risk_df = forecast_df[forecast_df["Forecast_Risk"].eq("High")].copy()
+    forecast_validation_df = forecast_df[forecast_df["Forecast_Status"].eq("Butuh Validasi")].copy()
+    forecast_surplus_df = forecast_df[forecast_df["Forecast_Status"].eq("Forecast Surplus")].copy()
+    forecast_deficit_df = forecast_df[forecast_df["Forecast_Status"].eq("Forecast Defisit")].copy()
 
     return {
         "total_bp": total_bp,
@@ -787,6 +986,13 @@ def compute_metrics(df, df_scope):
         "utilization": utilization,
         "margin_value": margin_value,
         "margin_pct": margin_pct,
+        "forecast_df": forecast_df,
+        "forecast_total_act": forecast_total_act,
+        "forecast_budget_gap": forecast_budget_gap,
+        "forecast_utilization": forecast_utilization,
+        "forecast_margin_value": forecast_margin_value,
+        "forecast_margin_pct": forecast_margin_pct,
+        "forecast_additional_cost": forecast_additional_cost,
         "pending_df": pending_df,
         "pending_service_df": pending_service_df,
         "material_zero_df": material_zero_df,
@@ -796,6 +1002,12 @@ def compute_metrics(df, df_scope):
         "overbudget_df": overbudget_df,
         "saving_df": saving_df,
         "follow_up_df": follow_up_df,
+        "forecast_overbudget_df": forecast_overbudget_df,
+        "forecast_margin_risk_df": forecast_margin_risk_df,
+        "forecast_high_risk_df": forecast_high_risk_df,
+        "forecast_validation_df": forecast_validation_df,
+        "forecast_surplus_df": forecast_surplus_df,
+        "forecast_deficit_df": forecast_deficit_df,
         "lvp_components": df_scope.copy(),
         "counts": {
             "overbudget": int(overbudget_mask.sum()),
@@ -804,6 +1016,12 @@ def compute_metrics(df, df_scope):
             "pending": int(((df["Ext_BP"] > 0) & (df["Ext_Actual"] == 0) & (df["Ket"] != "STOP")).sum()),
             "stop": int((all_df["Ket"] == "STOP").sum()),
             "stock_review": int((df["Potential_Source"] == "Possible Stock / Internal").sum()),
+            "forecast_overbudget": int(len(forecast_overbudget_df)),
+            "forecast_low_margin": int(len(forecast_margin_risk_df)),
+            "forecast_high_risk": int(len(forecast_high_risk_df)),
+            "forecast_validation": int(len(forecast_validation_df)),
+            "forecast_surplus": int(len(forecast_surplus_df)),
+            "forecast_deficit": int(len(forecast_deficit_df)),
         },
     }
 
@@ -859,6 +1077,52 @@ def build_budget_variance_explanation(metrics):
     }
 
 
+def build_forecast_explanation(metrics):
+    forecast_actual = metrics["forecast_total_act"]
+    forecast_gap = metrics["forecast_budget_gap"]
+    forecast_margin = metrics["forecast_margin_value"]
+    forecast_margin_pct = metrics["forecast_margin_pct"]
+
+    if forecast_gap < 0:
+        status = "Forecast Defisit"
+        tone = "red"
+        meaning = (
+            "Jika pola biaya saat ini berlanjut, total actual akhir diperkirakan melewati budget. "
+            "Area ini perlu dipantau sebelum project ditutup."
+        )
+    elif forecast_gap > 0:
+        status = "Forecast Surplus"
+        tone = "green"
+        meaning = (
+            "Dengan asumsi saat ini, total actual akhir masih berada di bawah budget. "
+            "Tetap perlu dibedakan antara saving riil dan budget yang belum terealisasi."
+        )
+    else:
+        status = "Forecast On Budget"
+        tone = "blue"
+        meaning = "Prediksi actual akhir saat ini berada tepat di level budget."
+
+    return {
+        "status": status,
+        "tone": tone,
+        "formula": (
+            "Forecast Actual = Extended Actual + ((Jumlah - Jumlah Actual) x Actual), "
+            "atau Extended BP untuk item yang belum berjalan"
+        ),
+        "calculation": f"{format_idr(metrics['total_bp'])} - {format_idr(forecast_actual)} = {format_idr(forecast_gap)}",
+        "forecast_actual": forecast_actual,
+        "forecast_gap": forecast_gap,
+        "forecast_margin": forecast_margin,
+        "forecast_margin_pct": forecast_margin_pct,
+        "meaning": meaning,
+        "validation_count": metrics["counts"]["forecast_validation"],
+        "trust_note": (
+            "Forecast paling kuat jika Jumlah, Jumlah Actual, Actual, dan Extended Actual terisi konsisten. "
+            "Jika item belum punya actual dan belum ada sinyal PO/progres, statusnya Butuh Validasi."
+        ),
+    }
+
+
 def build_category_summary(df):
     data = df.copy()
     if data.empty:
@@ -898,6 +1162,7 @@ def build_type_summary(df):
             Actual=("Ext_Actual", "sum"),
             Sales=("Ext_Unit_Price", "sum"),
             Budget_Gap=("Selisih_Budget", "sum"),
+            UP_Gap=("Selisih_UP", "sum"),
         )
         .reset_index()
     )
@@ -905,6 +1170,7 @@ def build_type_summary(df):
         return summary
     summary["Utilization"] = np.where(summary["Budget"] > 0, summary["Actual"] / summary["Budget"] * 100, np.nan)
     summary["Margin_Pct"] = np.where(summary["Sales"] > 0, (summary["Sales"] - summary["Actual"]) / summary["Sales"] * 100, np.nan)
+    summary["UP_Status"] = np.where(summary["UP_Gap"] < 0, "Defisit dari UP", np.where(summary["UP_Gap"] > 0, "Surplus dari UP", "On UP"))
     return summary
 
 
@@ -1095,6 +1361,53 @@ def build_action_recommendations():
     ]
 
 
+def build_executive_recommendations(df, metrics, top_category="-"):
+    recommendations = []
+    stop_value = float(metrics["stop_df"]["Ext_Actual"].sum())
+    unplanned_value = float(metrics["unplanned_df"]["Ext_Actual"].sum())
+    overbudget_value = abs(float(metrics["overbudget_df"]["Selisih_Budget"].sum()))
+    pending_service_value = float(metrics["pending_service_df"]["Ext_Unit_Price"].sum())
+    stock_review_value = float(metrics["stock_review_df"]["Ext_BP"].sum())
+
+    if stop_value > 0 and unplanned_value > 0:
+        recommendations.append(
+            f"- Ambil keputusan biaya atas dua sumber kebocoran utama: actual STOP sebesar {format_idr(stop_value)} dan unplanned cost sebesar {format_idr(unplanned_value)}. Arah keputusannya harus jelas: recover ke vendor/klien, realokasi ke scope lain, atau akui sebagai beban proyek."
+        )
+    elif stop_value > 0:
+        recommendations.append(
+            f"- Putuskan perlakuan atas actual STOP sebesar {format_idr(stop_value)}. Fokusnya bukan lagi identifikasi, tetapi menentukan mana yang masih bisa dipulihkan dan mana yang harus langsung diakui sebagai beban proyek."
+        )
+    elif unplanned_value > 0:
+        recommendations.append(
+            f"- Putuskan perlakuan atas unplanned cost sebesar {format_idr(unplanned_value)}. Manajemen perlu menetapkan apakah biaya ini bisa ditagihkan, direalokasi, atau harus diterima sebagai tambahan cost internal."
+        )
+
+    if overbudget_value > 0:
+        recommendations.append(
+            f"- Tetapkan review khusus untuk item overbudget dengan total tekanan biaya {format_idr(overbudget_value)}. Fokus keputusan di sini adalah penyebab deviasi, peluang koreksi, dan apakah diperlukan penyesuaian scope atau pengendalian biaya tambahan."
+        )
+
+    if pending_service_value > 0 and stock_review_value > 0:
+        recommendations.append(
+            f"- Dorong konversi nilai yang masih tertahan menjadi hasil yang lebih pasti: jasa tertahan sebesar {format_idr(pending_service_value)} harus punya target penagihan, sementara budget material yang belum bergerak sebesar {format_idr(stock_review_value)} perlu dipastikan apakah benar stok existing, PO tertunda, atau actual belum dibukukan. Mulai dari kategori {top_category} karena dampaknya paling material."
+        )
+    elif pending_service_value > 0:
+        recommendations.append(
+            f"- Dorong percepatan pengakuan revenue jasa sebesar {format_idr(pending_service_value)}. Yang dibutuhkan manajemen di sini adalah target waktu penagihan dan kepastian kelengkapan dokumen, bukan sekadar update progres."
+        )
+    elif stock_review_value > 0:
+        recommendations.append(
+            f"- Validasi budget material yang belum bergerak sebesar {format_idr(stock_review_value)}, terutama pada kategori {top_category}. Tujuannya memastikan apakah budget ini masih relevan, tertahan di procurement, atau belum tercermin di actual."
+        )
+
+    if not recommendations:
+        recommendations.append(
+            "- Jaga disiplin data actual dan dokumen pendukung agar keputusan mingguan berbasis angka yang benar-benar siap dipakai untuk pengendalian proyek."
+        )
+
+    return recommendations[:4]
+
+
 def build_management_decision_summary(file_name, df, metrics, quality_score=None):
     quality_score = 100 if quality_score is None else quality_score
     variance_info = build_budget_variance_explanation(metrics)
@@ -1123,47 +1436,47 @@ def build_management_decision_summary(file_name, df, metrics, quality_score=None
     if health_score >= 80:
         status = "Healthy"
         tone = "green"
-        status_note = "Project relatif aman, tetapi tetap perlu monitoring item pending dan dokumen pendukung."
+        status_note = "Proyek relatif aman, tetapi tetap memerlukan pemantauan pada item pending dan dokumen pendukung."
     elif health_score >= 55:
         status = "Watchlist"
         tone = "yellow"
-        status_note = "Project masih berjalan, tetapi ada beberapa area yang perlu follow-up aktif."
+        status_note = "Proyek masih terkendali, namun terdapat beberapa area yang memerlukan tindak lanjut aktif."
     else:
         status = "Critical"
         tone = "red"
-        status_note = "Project membutuhkan perhatian manajemen karena risiko biaya, STOP, atau unplanned cost cukup tinggi."
+        status_note = "Proyek membutuhkan perhatian manajemen karena risiko biaya, STOP, atau biaya tak direncanakan cukup tinggi."
 
     decisions = [
         {
-            "area": "Cost Control",
+            "area": "Pengendalian Biaya",
             "decision": "Review status surplus/defisit budget dan item penyebabnya",
-            "impact": f"{variance_info['status']} sebesar {format_idr(abs(metrics['budget_gap']))}. Eksposur STOP {format_idr(stop_value)} dan unplanned cost {format_idr(unplanned_value)}.",
+            "impact": f"{variance_info['status']} sebesar {format_idr(abs(metrics['budget_gap']))}. Eksposur STOP {format_idr(stop_value)} dan biaya tak direncanakan {format_idr(unplanned_value)}.",
             "owner": "Project Manager + Finance + Project Control",
-            "urgency": "High" if stop_value > 0 or metrics["budget_gap"] < 0 else "Medium",
+            "urgency": "Tinggi" if stop_value > 0 or metrics["budget_gap"] < 0 else "Sedang",
             "tone": "red" if stop_value > 0 or metrics["budget_gap"] < 0 else "yellow",
         },
         {
-            "area": "Cashflow / Revenue",
+            "area": "Arus Kas dan Pendapatan",
             "decision": "Verifikasi jasa yang actual-nya masih 0 dan potensi invoice tertahan",
             "impact": f"Potensi nilai kontrak jasa tertahan {format_idr(pending_service_sales)}.",
             "owner": "Project Control + Vendor Admin + Accounting",
-            "urgency": "Medium" if pending_service_sales > 0 else "Low",
+            "urgency": "Sedang" if pending_service_sales > 0 else "Rendah",
             "tone": "teal" if pending_service_sales > 0 else "green",
         },
         {
-            "area": "Procurement / Warehouse",
+            "area": "Procurement dan Gudang",
             "decision": "Cek material budget ada tetapi actual masih 0",
             "impact": f"Material perlu verifikasi sebesar {format_idr(material_zero_budget)}.",
             "owner": "Procurement + Warehouse",
-            "urgency": "Medium" if material_zero_budget > 0 else "Low",
+            "urgency": "Sedang" if material_zero_budget > 0 else "Rendah",
             "tone": "yellow" if material_zero_budget > 0 else "green",
         },
         {
-            "area": "Accounting Data Quality",
+            "area": "Kualitas Data Akuntansi",
             "decision": "Lengkapi tanggal invoice, payment date, received date, dan status dokumen",
             "impact": "Tanpa kolom ini, aging invoice/payment belum bisa dihitung secara akurat.",
             "owner": "Accounting + Finance Admin",
-            "urgency": "Medium" if quality_score < 90 else "Low",
+            "urgency": "Sedang" if quality_score < 90 else "Rendah",
             "tone": "orange" if quality_score < 90 else "blue",
         },
     ]
@@ -1207,37 +1520,6 @@ def build_management_decision_summary(file_name, df, metrics, quality_score=None
         "quality_score": quality_score,
         "actual_share_unplanned_pct": (unplanned_value / total_actual * 100) if total_actual > 0 else 0,
         "actual_share_stop_pct": (stop_value / total_actual * 100) if total_actual > 0 else 0,
-    }
-
-
-def build_project_profile(file_name, df, df_scope):
-    metrics = compute_metrics(df, df_scope)
-    quality_checks, quality_score = build_data_quality_checks(df)
-    decision = build_management_decision_summary(file_name, df, metrics, quality_score)
-    category_summary = build_category_summary(df)
-    top_risk_category = "-"
-    if not category_summary.empty:
-        category_summary["_risk_value"] = category_summary["Actual"].fillna(0) - category_summary["Budget"].fillna(0)
-        top_risk_category = category_summary.sort_values("_risk_value", ascending=False).iloc[0]["Kategori_Tampil"]
-
-    return {
-        "Project": file_name,
-        "Health Score": decision["health_score"],
-        "Status": decision["status"],
-        "Budget": metrics["total_bp"],
-        "Actual": metrics["total_act"],
-        "Harga Jual": metrics["total_up"],
-        "Selisih Budget": metrics["budget_gap"],
-        "Margin": metrics["margin_value"],
-        "Margin %": metrics["margin_pct"],
-        "Utilization %": metrics["utilization"],
-        "Unplanned Cost": metrics["unplanned_df"]["Ext_Actual"].sum(),
-        "STOP Actual": metrics["stop_df"]["Ext_Actual"].sum(),
-        "Budget Parkir": metrics["pending_df"]["Ext_BP"].sum(),
-        "Jasa Revenue Tertahan": metrics["pending_service_df"]["Ext_Unit_Price"].sum(),
-        "Material Actual 0": metrics["material_zero_df"]["Ext_BP"].sum(),
-        "Top Risk Category": top_risk_category,
-        "Quality Score": quality_score,
     }
 
 
@@ -1419,13 +1701,81 @@ def build_priority_table(df):
     return data.sort_values(["Priority_Score", "Ext_Actual"], ascending=[False, False])
 
 
+def build_management_followup_table(df):
+    priority_df = build_priority_table(df)
+    if priority_df.empty:
+        return pd.DataFrame()
+
+    rows = []
+    for _, row in priority_df.head(6).iterrows():
+        category = str(row.get("Kategori_Asli", row.get("Kategori", ""))).strip()
+        item = str(row.get("Deskripsi", "Item")).strip()
+        item_label = f"{category} | {item}" if category else item
+        issue = "Monitoring rutin"
+        impact_value = 0.0
+        decision_needed = "Lanjutkan monitoring mingguan."
+        deadline = "Minggu ini"
+
+        if row.get("Ket") == "STOP" and float(row.get("Ext_Actual", 0) or 0) > 0:
+            issue = f"STOP dengan actual | {item_label}"
+            impact_value = float(row.get("Ext_Actual", 0) or 0)
+            decision_needed = "Tentukan apakah biaya masih bisa direcover, dinegosiasikan, atau harus diakui sebagai beban proyek."
+            deadline = "24 jam"
+        elif float(row.get("Ext_BP", 0) or 0) == 0 and float(row.get("Ext_Actual", 0) or 0) > 0:
+            issue = f"Unplanned cost | {item_label}"
+            impact_value = float(row.get("Ext_Actual", 0) or 0)
+            decision_needed = "Tentukan apakah biaya bisa ditagihkan ke klien, direalokasi, atau diterima sebagai tambahan cost internal."
+            deadline = "24 jam"
+        elif row.get("Jenis") == "Jasa" and float(row.get("Ext_BP", 0) or 0) > 0 and float(row.get("Ext_Actual", 0) or 0) == 0 and row.get("Ket") != "STOP":
+            issue = f"Revenue jasa tertahan | {item_label}"
+            impact_value = float(row.get("Ext_Unit_Price", 0) or 0)
+            decision_needed = "Tentukan target progres, kelengkapan invoice, dan tanggal pengakuan revenue."
+            deadline = "Minggu ini"
+        elif row.get("Jenis") == "Material" and float(row.get("Ext_BP", 0) or 0) > 0 and float(row.get("Ext_Actual", 0) or 0) == 0:
+            issue = f"Budget material belum bergerak | {item_label}"
+            impact_value = float(row.get("Ext_BP", 0) or 0)
+            decision_needed = "Pastikan apakah budget tertahan di stok, procurement, atau actual belum tercatat."
+            deadline = "Minggu ini"
+        elif row.get("Potential_Source") == "Over Budget" or str(row.get("Status_Budget_Bersih", "")).strip() == "Defisit dari Budget":
+            issue = f"Defisit budget | {item_label}"
+            impact_value = abs(float(row.get("Selisih_Budget", 0) or 0))
+            decision_needed = "Validasi penyebab defisit dan tetapkan aksi koreksi biaya atau penyesuaian scope."
+            deadline = "Minggu ini"
+        elif float(row.get("Ext_Unit_Price", 0) or 0) > 0 and pd.notna(row.get("Margin_Pct")) and float(row.get("Margin_Pct", 0) or 0) < 15:
+            issue = f"Margin tipis | {item_label}"
+            impact_value = float(row.get("Ext_Unit_Price", 0) or 0)
+            decision_needed = "Tentukan apakah item ini masih layak dilanjutkan dengan struktur biaya saat ini."
+            deadline = "Minggu ini"
+
+        rows.append(
+            {
+                "Isu": issue,
+                "Nilai Dampak": impact_value,
+                "Penanggung Jawab": row.get("Recommended_Owner", "Finance / Project Control"),
+                "Keputusan yang Dibutuhkan": decision_needed,
+                "Batas Waktu": deadline,
+                "Priority_Score": float(row.get("Priority_Score", 0) or 0),
+            }
+        )
+
+    followup_df = pd.DataFrame(rows)
+    if followup_df.empty:
+        return followup_df
+    return followup_df.sort_values(["Priority_Score", "Nilai Dampak"], ascending=[False, False]).drop(columns=["Priority_Score"])
+
+
 def build_executive_summary(file_name, df, metrics):
     category_summary = build_category_summary(df)
-    dataset_notes = build_dataset_specific_insights(file_name, df, metrics)
     variance_info = build_budget_variance_explanation(metrics)
     top_category = "-"
+    top_risk_category = "-"
+    top_risk_gap = 0.0
     if not category_summary.empty:
-        top_category = category_summary.sort_values("Budget", ascending=False).iloc[0]["Kategori_Tampil"]
+        top_category_row = category_summary.sort_values("Budget", ascending=False).iloc[0]
+        top_category = top_category_row["Kategori_Tampil"]
+        top_risk_row = category_summary.sort_values("Budget_Gap", ascending=True).iloc[0]
+        top_risk_category = top_risk_row["Kategori_Tampil"]
+        top_risk_gap = float(top_risk_row["Budget_Gap"])
 
     lines = [
         f"Ringkasan Eksekutif - {file_name}",
@@ -1438,37 +1788,36 @@ def build_executive_summary(file_name, df, metrics):
         f"- Perhitungan Selisih Budget: {variance_info['formula']} -> {variance_info['calculation']}",
         f"- Margin Proyek: {format_idr(metrics['margin_value'])} ({metrics['margin_pct']:.1f}%)",
         "",
-        "2. Temuan Penting",
+        "2. Temuan Utama",
         f"- Item overbudget: {metrics['counts']['overbudget']} item",
         f"- Unplanned cost: {metrics['counts']['unplanned']} item dengan nilai {format_idr(metrics['unplanned_df']['Ext_Actual'].sum())}",
         f"- Budget parkir: {metrics['counts']['pending']} item dengan nilai {format_idr(metrics['pending_df']['Ext_BP'].sum())}",
         f"- Potensi pendapatan tertahan (jasa): {format_idr(metrics['pending_service_df']['Ext_Unit_Price'].sum())}",
         f"- Status STOP: {metrics['counts']['stop']} item dengan actual {format_idr(metrics['stop_df']['Ext_Actual'].sum())}",
-        f"- Kategori budget terbesar: {top_category}",
-        "",
-        "3. Penjelasan Operasional",
-        f"- {variance_info['status']}: {variance_info['finance_meaning']}",
-        "- Material dengan budget tersedia tetapi actual masih 0 bisa berarti memakai stok existing, procurement belum selesai, atau actual belum tercatat.",
-        "- Jasa dengan budget tersedia tetapi actual masih 0 bisa berarti pekerjaan belum dilaksanakan, masih ditunda, invoice vendor belum masuk, atau masih menunggu verifikasi lapangan.",
-        "- Item dengan UP=0 dan Budget=0 tetapi ada actual cost menunjukkan biaya yang tidak direncanakan secara rinci dan perlu verifikasi lebih lanjut.",
-        "",
-        "4. Catatan Spesifik Dataset / Proyek",
     ]
-
-    if dataset_notes:
-        for note in dataset_notes:
-            lines.append(f"- {note['title']}: {note['body']}")
-    else:
-        lines.append("- Tidak ada catatan spesifik tambahan yang menonjol dari komposisi dataset.")
 
     lines += [
         "",
-        "5. Rekomendasi",
-        "- Prioritaskan review item STOP, overbudget, dan unplanned cost.",
-        "- Pastikan item jasa yang actual-nya masih 0 dikonfirmasi progres dan status invoicenya.",
-        "- Pastikan item material yang actual-nya masih 0 dicek ke gudang dan procurement.",
-        "- Gunakan hasil dashboard ini sebagai dasar follow-up mingguan antara finance, accounting, procurement, dan project control.",
+        "3. Implikasi Manajemen",
+        f"- Posisi {variance_info['status'].lower()} berarti proyek sudah mengalami tekanan biaya dan perlu pengendalian di level keputusan, bukan hanya pengecekan data.",
+        "- Nilai STOP dan unplanned cost adalah dua sumber kebocoran yang paling cepat menggerus margin bila tidak segera diputuskan perlakuannya.",
+        "- Budget parkir dan jasa tertahan menunjukkan isu proyek ini bukan hanya biaya, tetapi juga ketepatan realisasi pekerjaan dan kelengkapan pengakuan pendapatan.",
+        "",
+        "4. Fokus Area",
     ]
+    lines.append(f"- Kategori budget terbesar: {top_category}. Area ini paling material terhadap hasil akhir proyek.")
+    if top_risk_category != "-" and top_risk_gap < 0:
+        lines.append(
+            f"- Kategori paling berisiko: {top_risk_category} dengan defisit {format_idr(abs(top_risk_gap))}. Area ini layak menjadi fokus review biaya berikutnya."
+        )
+    if metrics["pending_df"]["Ext_BP"].sum() > 0:
+        lines.append(
+            f"- Budget yang belum bergerak sebesar {format_idr(metrics['pending_df']['Ext_BP'].sum())} perlu dipastikan apakah tertahan di procurement, pekerjaan belum berjalan, atau actual belum masuk."
+        )
+    if metrics["pending_service_df"]["Ext_Unit_Price"].sum() > 0:
+        lines.append(
+            f"- Nilai jasa yang masih tertahan sebesar {format_idr(metrics['pending_service_df']['Ext_Unit_Price'].sum())} perlu diberi target waktu realisasi."
+        )
     return "\n".join(lines)
 
 
@@ -1490,9 +1839,16 @@ def build_share_payload(file_name, df, metrics):
             "margin_value": float(metrics["margin_value"]),
             "margin_pct": float(metrics["margin_pct"]),
             "utilization": float(metrics["utilization"]),
+            "forecast_actual": float(metrics["forecast_total_act"]),
+            "forecast_budget_gap": float(metrics["forecast_budget_gap"]),
+            "forecast_margin_value": float(metrics["forecast_margin_value"]),
+            "forecast_margin_pct": float(metrics["forecast_margin_pct"]),
+            "forecast_utilization": float(metrics["forecast_utilization"]),
+            "forecast_additional_cost": float(metrics["forecast_additional_cost"]),
         },
         "counts": metrics["counts"],
         "budget_variance_explanation": build_budget_variance_explanation(metrics),
+        "forecast_explanation": build_forecast_explanation(metrics),
         "quality_score": quality_score,
         "quality_checks": quality_checks,
         "management_decision_summary": management_summary,

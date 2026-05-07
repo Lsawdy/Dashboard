@@ -11,9 +11,10 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
-from plotly.subplots import make_subplots
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
-from construction_app.services import build_manual_costing_workbook_buffer
+from construction_app.services import build_manual_costing_workbook_buffer, build_project_workbook_buffer
 from costing_normalizer import build_normalized_costing_frames
 from dashboard_backend import (
     IDR_M,
@@ -25,15 +26,14 @@ from dashboard_backend import (
     build_dataset_specific_insights,
     build_executive_summary,
     build_lvp_parent,
+    build_management_followup_table,
     build_margin_table,
     build_management_decision_summary,
     build_po_bridge,
     build_po_summary,
     build_po_validation,
-    build_project_profile,
     build_priority_table,
     build_project_insights,
-    build_share_payload,
     build_type_summary,
     compute_metrics,
     format_idr,
@@ -47,7 +47,6 @@ from dashboard_backend import (
 APP_DIR = os.path.dirname(__file__)
 HISTORY_DB = os.environ.get("KTT_HISTORY_DB", os.path.join(APP_DIR, "dashboard_upload_history.sqlite"))
 MANUAL_COSTING_STORE = os.path.join(APP_DIR, "manual_costing_workspace.json")
-PROJECT_LIBRARY_STORE = os.path.join(APP_DIR, "project_library_store.json")
 INSIGHT_WORKBOOK_PATH = os.path.join(
     APP_DIR,
     "outputs",
@@ -63,6 +62,36 @@ ACTION_STATUS_OPTIONS = [
     "Menunggu Dokumen",
     "Selesai",
 ]
+EXPORT_COLUMN_LABELS = {
+    "Number": "Number",
+    "Tipe_Item": "Tipe Item",
+    "Deskripsi": "Deskripsi",
+    "Merk": "Merk",
+    "Kategori": "Kategori",
+    "Sub_Kategori": "Sub Kategori",
+    "Jenis": "Jenis",
+    "Jumlah": "Jumlah",
+    "Jumlah_Actual": "Jumlah Actual",
+    "Satuan": "Satuan",
+    "BP_Unit": "BP",
+    "Actual_Unit": "Actual",
+    "UP_Unit": "Unit Price",
+    "Ext_BP": "Extended BP",
+    "Ext_Actual": "Extended Actual",
+    "Ext_Unit_Price": "Extended Unit Price",
+    "Selisih_Budget": "Selisih",
+    "Status_Budget": "Status Budget",
+    "Selisih_UP": "Selisih UP",
+    "Utilization_Rate": "Utilization %",
+    "Klasifikasi": "Klasifikasi",
+    "Ket": "Ket",
+    "Potential_Source": "Potential Source",
+    "Potential_Saving_Flag": "Potential Saving Flag",
+    "Action_Note": "Action Note",
+    "Referensi": "Referensi",
+    "Catatan": "Catatan / PO",
+    "Paket_Induk": "Paket Induk",
+}
 
 ACTION_STATUS_LABELS = {
     "Belum Dicek": "🟧 Belum Dicek",
@@ -188,8 +217,6 @@ def save_upload_history(file_name, file_bytes, df_all, df_fin, df_scope):
             ),
         )
         conn.commit()
-
-
 def load_upload_history(limit=30):
     init_history_db()
     query = """
@@ -211,6 +238,159 @@ def get_insight_workbook():
             return os.path.basename(INSIGHT_WORKBOOK_PATH), workbook_file.read()
     except OSError:
         return None, None
+
+
+def prepare_data_export_frame(data):
+    export_df = data.copy()
+    if "Kategori_Asli" in export_df.columns:
+        export_df["Kategori"] = get_display_category(export_df)
+    if "Status_Budget_Bersih" in export_df.columns:
+        export_df["Status_Budget"] = export_df["Status_Budget_Bersih"]
+    packaged_scope_mask = (
+        export_df["Is_Scope"].astype(bool)
+        & export_df["Tipe_Item"].astype(str).eq("Komponen Sepaket")
+    ) if {"Is_Scope", "Tipe_Item"}.issubset(export_df.columns) else None
+    if packaged_scope_mask is not None and packaged_scope_mask.any():
+        export_df.loc[packaged_scope_mask, "Status_Budget"] = "Surplus dari Budget"
+    return export_df
+
+
+def to_display_export_frame(data):
+    export_df = prepare_data_export_frame(data)
+    return export_df.rename(columns={k: v for k, v in EXPORT_COLUMN_LABELS.items() if k in export_df.columns})
+
+
+def build_styled_excel_bytes(data, sheet_name="Data"):
+    export_df = prepare_data_export_frame(data)
+    preferred_cols = [
+        "Number",
+        "Tipe_Item",
+        "Deskripsi",
+        "Merk",
+        "Kategori",
+        "Sub_Kategori",
+        "Jenis",
+        "Jumlah",
+        "Jumlah_Actual",
+        "Satuan",
+        "BP_Unit",
+        "Actual_Unit",
+        "UP_Unit",
+        "Ext_BP",
+        "Ext_Actual",
+        "Ext_Unit_Price",
+        "Selisih_Budget",
+        "Status_Budget",
+        "Selisih_UP",
+        "Utilization_Rate",
+        "Klasifikasi",
+        "Ket",
+        "Potential_Source",
+        "Potential_Saving_Flag",
+        "Action_Note",
+        "Referensi",
+        "Catatan",
+        "Paket_Induk",
+    ]
+    ordered_cols = [col for col in preferred_cols if col in export_df.columns]
+    ordered_cols += [col for col in export_df.columns if col not in ordered_cols]
+    export_df = export_df[ordered_cols].copy()
+    export_df = export_df.rename(columns={k: v for k, v in EXPORT_COLUMN_LABELS.items() if k in export_df.columns})
+
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        export_df.to_excel(writer, sheet_name=sheet_name[:31], index=False)
+        ws = writer.sheets[sheet_name[:31]]
+
+        header_fill = PatternFill("solid", fgColor="1A5276")
+        header_font = Font(color="FFFFFF", bold=True)
+        thin_border = Border(
+            left=Side(style="thin", color="D6DBDF"),
+            right=Side(style="thin", color="D6DBDF"),
+            top=Side(style="thin", color="D6DBDF"),
+            bottom=Side(style="thin", color="D6DBDF"),
+        )
+        wrap_alignment = Alignment(vertical="top", wrap_text=True)
+
+        row_fills = {
+            "scope_component": PatternFill("solid", fgColor="EDE7F6"),
+            "package_item": PatternFill("solid", fgColor="F5EEF8"),
+            "overbudget": PatternFill("solid", fgColor="FADBD8"),
+            "saving": PatternFill("solid", fgColor="D5F5E3"),
+            "unplanned": PatternFill("solid", fgColor="FDEBD0"),
+            "pending": PatternFill("solid", fgColor="D6EAF8"),
+        }
+
+        currency_cols = {
+            "BP",
+            "Actual",
+            "Unit Price",
+            "Extended BP",
+            "Extended Actual",
+            "Extended Unit Price",
+            "Selisih",
+            "Selisih UP",
+        }
+        percent_cols = {"Utilization %", "Margin %"}
+        qty_cols = {"Jumlah", "Jumlah Actual"}
+
+        for cell in ws[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.border = thin_border
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+        ws.sheet_view.showGridLines = False
+
+        for row_idx, row in enumerate(export_df.itertuples(index=False), start=2):
+            row_map = dict(zip(export_df.columns, row))
+            item_type = str(row_map.get("Tipe Item", row_map.get("Tipe_Item", ""))).strip()
+            status = str(row_map.get("Klasifikasi", "")).strip()
+
+            fill = None
+            if item_type == "Komponen Sepaket":
+                fill = row_fills["scope_component"]
+            elif item_type == "Item Sepaket":
+                fill = row_fills["package_item"]
+            elif status == "Overbudget":
+                fill = row_fills["overbudget"]
+            elif status == "Saving / Surplus":
+                fill = row_fills["saving"]
+            elif "Unplanned" in status:
+                fill = row_fills["unplanned"]
+            elif status == "Belum Terealisasi":
+                fill = row_fills["pending"]
+
+            for col_idx, column in enumerate(export_df.columns, start=1):
+                cell = ws.cell(row=row_idx, column=col_idx)
+                cell.border = thin_border
+                cell.alignment = wrap_alignment
+                if fill is not None:
+                    cell.fill = fill
+                if column in currency_cols and isinstance(cell.value, (int, float)):
+                    cell.number_format = '"Rp" #,##0.00'
+                elif column in percent_cols and isinstance(cell.value, (int, float)):
+                    cell.number_format = '0.0"%"'
+                elif column in qty_cols and isinstance(cell.value, (int, float)):
+                    cell.number_format = '#,##0.00'
+
+        for idx, column in enumerate(export_df.columns, start=1):
+            max_len = len(str(column))
+            for value in export_df[column].head(300):
+                max_len = max(max_len, len(str(value)) if value is not None else 0)
+            if column in {"Deskripsi", "Catatan", "Action_Note"}:
+                width = min(max(max_len + 4, 22), 42)
+            elif column in currency_cols:
+                width = 18
+            elif column in percent_cols:
+                width = 14
+            else:
+                width = min(max(max_len + 3, 12), 24)
+            ws.column_dimensions[get_column_letter(idx)].width = width
+
+    buffer.seek(0)
+    return buffer.getvalue()
 
 
 def inject_css():
@@ -449,13 +629,6 @@ def inject_css():
         .manual-intro-body{font-size:14px;color:#4F6274;line-height:1.9;max-width:820px;}
         .manual-section-title{font-size:24px;font-weight:900;color:#12304A;margin:14px 0 10px;letter-spacing:-.02em;}
         .manual-setup-grid{margin-bottom:12px;}
-        .manual-history-title{
-            font-size:16px;
-            font-weight:900;
-            color:#12304A;
-            letter-spacing:.02em;
-            margin-bottom:10px;
-        }
         .manual-history-note{
             font-size:14px;
             color:#5A6E80;
@@ -467,169 +640,6 @@ def inject_css():
             color:#65798B;
             line-height:1.75;
             margin:4px 0 10px;
-        }
-        .manual-library-shell{
-            background:linear-gradient(180deg,#FFFFFF,#FBFDFF);
-            border:1px solid #D7E2ED;
-            border-radius:18px;
-            padding:16px 18px 14px;
-            box-shadow:0 10px 22px rgba(12,33,53,.04);
-            margin:0 0 14px;
-        }
-        .project-library-subtitle{
-            font-size:14px;
-            color:#5A6E80;
-            line-height:1.8;
-            margin:2px 0 14px;
-        }
-        .manual-library-meta{
-            background:#F5F9FD;
-            border:1px solid #D7E2ED;
-            border-radius:14px;
-            padding:12px 14px;
-            min-height:48px;
-            display:flex;
-            align-items:center;
-            font-size:13px;
-            color:#486075;
-            line-height:1.7;
-            margin:4px 0 10px;
-        }
-        .project-card{
-            background:linear-gradient(180deg,#FFFFFF,#FBFDFF);
-            border:1px solid #D7E2ED;
-            border-radius:16px;
-            padding:12px 14px 10px;
-            box-shadow:0 8px 18px rgba(12,33,53,.04);
-            min-height:auto;
-            margin-bottom:6px;
-        }
-        .project-card.active{
-            background:linear-gradient(180deg,#EAF5FF,#F8FBFF);
-            border-color:#8FC4DB;
-            box-shadow:0 12px 22px rgba(26,82,118,.08);
-        }
-        .project-card-title{
-            font-size:15px;
-            font-weight:800;
-            color:#12304A;
-            line-height:1.5;
-            margin-bottom:4px;
-        }
-        .project-card-sub{
-            font-size:12px;
-            color:#5F7386;
-            line-height:1.7;
-        }
-        .project-card-metric{
-            font-size:12px;
-            font-weight:800;
-            color:#1A5276;
-            margin-top:6px;
-        }
-        .project-card-note{
-            font-size:11px;
-            color:#7A8E9F;
-            line-height:1.5;
-            margin-top:8px;
-        }
-        .selected-project-shell{
-            background:linear-gradient(180deg,#FFFFFF,#F9FBFE);
-            border:1px solid #D7E2ED;
-            border-radius:18px;
-            padding:16px 18px;
-            box-shadow:0 10px 22px rgba(12,33,53,.04);
-            margin:8px 0 10px;
-        }
-        .selected-project-title{
-            font-size:18px;
-            font-weight:900;
-            color:#12304A;
-            margin-bottom:6px;
-            line-height:1.4;
-        }
-        .selected-project-sub{
-            font-size:13px;
-            color:#5A6E80;
-            line-height:1.8;
-            margin-bottom:8px;
-        }
-        .selected-project-updated{
-            font-size:12px;
-            font-weight:700;
-            color:#7A8E9F;
-            letter-spacing:.01em;
-        }
-        .project-archive-shell{
-            margin-top:10px;
-        }
-        .library-badge{
-            display:inline-block;
-            padding:4px 10px;
-            border-radius:999px;
-            font-size:11px;
-            font-weight:800;
-            letter-spacing:.02em;
-            margin-right:6px;
-            margin-bottom:8px;
-        }
-        .library-badge.upload{background:#E3F2FD;color:#1565C0;}
-        .library-badge.manual{background:#F3E5F5;color:#6A1B9A;}
-        .library-badge.active{background:#E8F5E9;color:#2E7D32;}
-        .library-badge.draft{background:#FFF8E1;color:#F57F17;}
-        .library-badge.completed{background:#E3F2FD;color:#1565C0;}
-        .library-badge.archived{background:#F5F5F5;color:#757575;}
-        .library-badge.package{background:#EDE7F6;color:#4527A0;}
-        .library-badge.standard{background:#E0F2F1;color:#00695C;}
-        .library-detail-panel{
-            background:#FAFAFA;
-            border:1px solid #E7EDF3;
-            border-radius:14px;
-            padding:18px 18px 8px;
-            margin:8px 0 12px;
-        }
-        .library-detail-label{
-            font-size:11px;
-            color:#8A98A6;
-            font-weight:800;
-            letter-spacing:.08em;
-            text-transform:uppercase;
-            margin-bottom:4px;
-        }
-        .library-detail-value{
-            font-size:14px;
-            color:#1F2D3A;
-            font-weight:600;
-            margin-bottom:14px;
-            line-height:1.7;
-        }
-        .library-detail-name{
-            font-size:18px;
-            color:#12304A;
-            font-weight:900;
-            margin-bottom:14px;
-            line-height:1.4;
-        }
-        .library-empty{
-            background:#FAFAFA;
-            border:1px dashed #D4DEE8;
-            border-radius:14px;
-            padding:24px 22px;
-            text-align:center;
-            color:#7A8E9F;
-            margin:8px 0 12px;
-        }
-        .library-empty-title{
-            font-size:15px;
-            font-weight:800;
-            color:#617586;
-            margin-bottom:4px;
-        }
-        .library-row{
-            margin-bottom:10px;
-        }
-        .library-row .stButton button{
-            min-height:44px!important;
         }
         .library-mini-metric{
             background:#F8F9FA;
@@ -796,6 +806,10 @@ def section_title(text, tone=""):
     st.markdown(f"<div class='section-title{tone_class}'>{text}</div>", unsafe_allow_html=True)
 
 
+def render_tab_brief(reads, risk, decision):
+    return
+
+
 def get_viewer_timezone():
     timezone_name = getattr(st.context, "timezone", None) or "Asia/Jakarta"
     try:
@@ -870,6 +884,22 @@ def blank_manual_costing_row(next_number=""):
         "catatan": "",
         "tipe_item": "Item Satuan",
         "paket_induk": "",
+    }
+
+
+def blank_manual_po_row():
+    return {
+        "document_no": "",
+        "document_type": "PO",
+        "date": "",
+        "supplier": "",
+        "deskripsi": "",
+        "qty": 0,
+        "unit_price": 0,
+        "total_price": 0,
+        "payment": "",
+        "delivery": "",
+        "project": "",
     }
 
 
@@ -950,97 +980,6 @@ def save_manual_costing_store(data):
         json.dump(data, handle, ensure_ascii=False, indent=2)
 
 
-def load_project_library_store():
-    if not os.path.exists(PROJECT_LIBRARY_STORE):
-        return {}
-    try:
-        with open(PROJECT_LIBRARY_STORE, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-            return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def save_project_library_store(data):
-    with open(PROJECT_LIBRARY_STORE, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-
-
-def dataframe_to_records(df):
-    if df is None or getattr(df, "empty", True):
-        return []
-    return json.loads(df.to_json(orient="records", date_format="iso"))
-
-
-def records_to_dataframe(records):
-    if not records:
-        return pd.DataFrame()
-    return pd.DataFrame(records)
-
-
-def build_project_entry_label(project_code, project_name, fallback_name=""):
-    code = str(project_code or "").strip()
-    name = str(project_name or "").strip()
-    fallback = str(fallback_name or "").strip()
-    if code and name:
-        return f"{code} - {name}"
-    if name:
-        return name
-    if code:
-        return code
-    return fallback or "Untitled Project"
-
-
-def save_project_library_entry(
-    entry_key,
-    source,
-    file_name,
-    df_all,
-    po_data=None,
-    manual_rows=None,
-    project_code="",
-    project_name="",
-    project_status="Active",
-):
-    library = load_project_library_store()
-    key = str(entry_key or "").strip()
-    if not key:
-        key = str(file_name or project_name or "project").strip()
-    code = str(project_code or "").strip()
-    name = str(project_name or "").strip() or str(file_name or "").strip()
-    status = str(project_status or "Active").strip() or "Active"
-    label = build_project_entry_label(code, name, str(file_name or ""))
-    library[key] = {
-        "entry_key": key,
-        "label": label,
-        "project_code": code,
-        "project_name": name,
-        "project_status": status,
-        "file_name": str(file_name or name).strip(),
-        "source": str(source or "upload").strip() or "upload",
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "row_count": int(len(df_all)) if df_all is not None else 0,
-        "has_package_mode": bool(
-            df_all is not None
-            and "Tipe_Item" in df_all.columns
-            and df_all["Tipe_Item"].fillna("").astype(str).eq("Komponen Sepaket").any()
-        ),
-        "df_all_records": dataframe_to_records(df_all),
-        "po_records": dataframe_to_records(po_data) if po_data is not None else [],
-        "manual_rows": manual_rows or [],
-    }
-    save_project_library_store(library)
-
-
-def delete_project_library_entry(entry_key):
-    library = load_project_library_store()
-    key = str(entry_key or "").strip()
-    if key in library:
-        library.pop(key, None)
-        save_project_library_store(library)
-    delete_manual_project(key)
-
-
 def list_manual_projects():
     store = load_manual_costing_store()
     projects = []
@@ -1054,61 +993,11 @@ def list_manual_projects():
                 "project_status": str(payload.get("project_status", "Active")).strip() or "Active",
                 "label": label,
                 "rows": payload.get("rows", []),
+                "po_rows": payload.get("po_rows", []),
                 "updated_at": payload.get("updated_at", "-"),
             }
         )
     return sorted(projects, key=lambda item: item["label"].lower())
-
-
-def list_project_library_entries():
-    library = load_project_library_store()
-    entries = []
-    for entry_key, payload in library.items():
-        entries.append(
-            {
-                "entry_key": str(entry_key).strip(),
-                "label": str(payload.get("label", "")).strip() or build_project_entry_label(
-                    payload.get("project_code", ""),
-                    payload.get("project_name", ""),
-                    payload.get("file_name", ""),
-                ),
-                "project_code": str(payload.get("project_code", "")).strip(),
-                "project_name": str(payload.get("project_name", "")).strip(),
-                "project_status": str(payload.get("project_status", "Active")).strip() or "Active",
-                "file_name": str(payload.get("file_name", "")).strip(),
-                "source": str(payload.get("source", "upload")).strip() or "upload",
-                "updated_at": str(payload.get("updated_at", "-")).strip() or "-",
-                "row_count": int(payload.get("row_count", 0) or 0),
-                "has_package_mode": bool(payload.get("has_package_mode", False)),
-                "manual_rows": payload.get("manual_rows", []) or [],
-                "df_all_records": payload.get("df_all_records", []) or [],
-                "po_records": payload.get("po_records", []) or [],
-            }
-        )
-
-    existing_keys = {entry["entry_key"] for entry in entries}
-    for project in list_manual_projects():
-        key = str(project["project_code"]).strip()
-        if key in existing_keys:
-            continue
-        entries.append(
-            {
-                "entry_key": key,
-                "label": project["label"],
-                "project_code": project["project_code"],
-                "project_name": project["project_name"],
-                "project_status": project["project_status"],
-                "file_name": project["project_name"] or project["project_code"],
-                "source": "manual",
-                "updated_at": project["updated_at"],
-                "row_count": len(project.get("rows", [])),
-                "has_package_mode": False,
-                "manual_rows": project.get("rows", []) or [],
-                "df_all_records": [],
-                "po_records": [],
-            }
-        )
-    return sorted(entries, key=lambda item: (item["updated_at"], item["label"].lower()), reverse=True)
 
 
 def resolve_manual_project(value):
@@ -1126,29 +1015,13 @@ def resolve_manual_project(value):
     return None
 
 
-def resolve_project_library_entry(value):
-    query = str(value or "").strip().lower()
-    if not query:
-        return None
-    for entry in list_project_library_entries():
-        haystacks = {
-            entry["entry_key"].strip().lower(),
-            entry["label"].strip().lower(),
-            entry["project_code"].strip().lower(),
-            entry["project_name"].strip().lower(),
-            entry["file_name"].strip().lower(),
-        }
-        if query in haystacks:
-            return entry
-    return None
-
-
-def save_manual_project_rows(project_code, project_name, project_status, rows):
+def save_manual_project_rows(project_code, project_name, project_status, rows, po_rows=None):
     store = load_manual_costing_store()
     store[str(project_code).strip()] = {
         "project_name": str(project_name).strip(),
         "project_status": str(project_status).strip() or "Active",
         "rows": rows,
+        "po_rows": po_rows or [],
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
     save_manual_costing_store(store)
@@ -1166,11 +1039,13 @@ def load_manual_project_into_state(project):
     if not project:
         return
     rows = project.get("rows", []) or project.get("manual_rows", []) or []
+    po_rows = project.get("po_rows", []) or []
     st.session_state["manual_project_lookup"] = project["label"]
     st.session_state["manual_project_code"] = project["project_code"]
     st.session_state["manual_project_name"] = project["project_name"]
     st.session_state["manual_project_status"] = project["project_status"]
     st.session_state["manual_costing_rows"] = rows or [blank_manual_costing_row("1")]
+    st.session_state["manual_po_rows"] = po_rows or []
 
 
 def open_manual_project_dashboard(project):
@@ -1181,57 +1056,9 @@ def open_manual_project_dashboard(project):
     if not manual_rows:
         return False
     df_all = build_manual_costing_dataframe(manual_rows)
-    store_dataset(df_all, project["project_name"], None)
+    po_data = build_manual_po_dataframe(project.get("po_rows", []) or [])
+    store_dataset(df_all, project["project_name"], po_data)
     return True
-
-
-def open_library_dashboard(entry):
-    if not entry:
-        return False
-    df_all = records_to_dataframe(entry.get("df_all_records", []))
-    po_data = records_to_dataframe(entry.get("po_records", []))
-    if df_all.empty and entry.get("manual_rows"):
-        return open_manual_project_dashboard(entry)
-    if df_all.empty:
-        return False
-    load_manual_project_into_state(entry)
-    store_dataset(df_all, entry.get("file_name") or entry.get("project_name") or entry.get("label"), po_data)
-    return True
-
-
-def build_project_library_workbook(entry):
-    if not entry:
-        return None
-    manual_rows = sanitize_manual_costing_rows(entry.get("manual_rows", []))
-    if manual_rows:
-        return build_manual_costing_workbook_buffer(
-            entry.get("project_code", ""),
-            entry.get("project_name", "") or entry.get("file_name", ""),
-            entry.get("project_status", "Active"),
-            manual_rows,
-        )
-    df_all = records_to_dataframe(entry.get("df_all_records", []))
-    if df_all.empty:
-        return None
-    po_data = records_to_dataframe(entry.get("po_records", []))
-    buffer = BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        df_all.to_excel(writer, sheet_name="Dataset_Bersih", index=False)
-        if not po_data.empty:
-            po_data.to_excel(writer, sheet_name="List_PO", index=False)
-        summary = pd.DataFrame(
-            [
-                {"Field": "Project", "Value": entry.get("project_name", "") or entry.get("file_name", "")},
-                {"Field": "Project Code", "Value": entry.get("project_code", "")},
-                {"Field": "Status", "Value": entry.get("project_status", "Active")},
-                {"Field": "Source", "Value": "Upload Excel" if entry.get("source") == "upload" else "Input Manual"},
-                {"Field": "Updated At", "Value": entry.get("updated_at", "-")},
-                {"Field": "Rows", "Value": int(entry.get("row_count", 0) or 0)},
-                {"Field": "Package Mode", "Value": "Ya" if entry.get("has_package_mode") else "Tidak"},
-            ]
-        )
-        summary.to_excel(writer, sheet_name="Ringkasan", index=False)
-    return buffer.getvalue()
 
 
 def build_manual_costing_dataframe(rows):
@@ -1357,6 +1184,132 @@ def sanitize_manual_costing_rows(rows):
     return clean_rows
 
 
+def sanitize_manual_po_rows(rows):
+    clean_rows = []
+    for row in rows:
+        document_no = str(row.get("document_no", "")).strip()
+        description = str(row.get("deskripsi", "")).strip()
+        supplier = str(row.get("supplier", "")).strip()
+        if not document_no and not description and not supplier:
+            continue
+        qty = float(parse_flexible_number(row.get("qty", 0)))
+        unit_price = float(parse_flexible_number(row.get("unit_price", 0)))
+        total_price = float(parse_flexible_number(row.get("total_price", 0)))
+        if total_price == 0 and qty > 0 and unit_price > 0:
+            total_price = qty * unit_price
+        clean_rows.append(
+            {
+                "document_no": document_no,
+                "document_type": str(row.get("document_type", "PO")).strip() or "PO",
+                "date": str(row.get("date", "")).strip(),
+                "supplier": supplier or "-",
+                "deskripsi": description or "-",
+                "qty": qty,
+                "unit_price": unit_price,
+                "total_price": total_price,
+                "payment": str(row.get("payment", "")).strip() or "-",
+                "delivery": str(row.get("delivery", "")).strip() or "-",
+                "project": str(row.get("project", "")).strip(),
+            }
+        )
+    return clean_rows
+
+
+def build_manual_po_dataframe(rows):
+    clean_rows = sanitize_manual_po_rows(rows)
+    if not clean_rows:
+        return pd.DataFrame(columns=["Document No", "Document Type", "Date", "Supplier", "Deskripsi", "Qty", "Unit Price", "Total Price", "Payment", "Delivery", "Project"])
+    po_df = pd.DataFrame(clean_rows).rename(
+        columns={
+            "document_no": "Document No",
+            "document_type": "Document Type",
+            "date": "Date",
+            "supplier": "Supplier",
+            "deskripsi": "Deskripsi",
+            "qty": "Qty",
+            "unit_price": "Unit Price",
+            "total_price": "Total Price",
+            "payment": "Payment",
+            "delivery": "Delivery",
+            "project": "Project",
+        }
+    )
+    for col in ["Qty", "Unit Price", "Total Price"]:
+        po_df[col] = pd.to_numeric(po_df[col], errors="coerce").fillna(0)
+    po_df["Date"] = pd.to_datetime(po_df["Date"], errors="coerce")
+    return po_df.reset_index(drop=True)
+
+
+def build_manual_po_editor_dataframe(rows):
+    display_rows = []
+    for row in rows:
+        qty = parse_flexible_number(row.get("qty", 0))
+        unit_price = parse_flexible_number(row.get("unit_price", 0))
+        total_price = parse_flexible_number(row.get("total_price", 0))
+        if total_price == 0 and qty > 0 and unit_price > 0:
+            total_price = qty * unit_price
+        display_rows.append(
+            {
+                "Document No": str(row.get("document_no", "")).strip(),
+                "Document Type": str(row.get("document_type", "PO")).strip() or "PO",
+                "Date": str(row.get("date", "")).strip(),
+                "Supplier": str(row.get("supplier", "")).strip(),
+                "Deskripsi": str(row.get("deskripsi", "")).strip(),
+                "Qty": qty,
+                "Unit Price": format_manual_money(unit_price),
+                "Total Price": format_manual_money(total_price),
+                "Payment": str(row.get("payment", "")).strip(),
+                "Delivery": str(row.get("delivery", "")).strip(),
+                "Project": str(row.get("project", "")).strip(),
+            }
+        )
+    return pd.DataFrame(display_rows)
+
+
+def po_editor_dataframe_to_rows(editor_df):
+    rows = []
+    for row in editor_df.to_dict(orient="records"):
+        rows.append(
+            {
+                "document_no": str(row.get("Document No", "")).strip(),
+                "document_type": str(row.get("Document Type", "PO")).strip() or "PO",
+                "date": str(row.get("Date", "")).strip(),
+                "supplier": str(row.get("Supplier", "")).strip(),
+                "deskripsi": str(row.get("Deskripsi", "")).strip(),
+                "qty": parse_flexible_number(row.get("Qty", 0)),
+                "unit_price": parse_flexible_number(row.get("Unit Price", 0)),
+                "total_price": parse_flexible_number(row.get("Total Price", 0)),
+                "payment": str(row.get("Payment", "")).strip(),
+                "delivery": str(row.get("Delivery", "")).strip(),
+                "project": str(row.get("Project", "")).strip(),
+            }
+        )
+    return rows
+
+
+def po_dataframe_to_rows(po_df):
+    if po_df is None or po_df.empty:
+        return []
+    rows = []
+    for _, row in po_df.iterrows():
+        rows.append(
+            {
+                "document_no": str(row.get("Document No", "")).strip(),
+                "document_type": str(row.get("Document Type", "PO")).strip() or "PO",
+                "date": row.get("Date").strftime("%Y-%m-%d") if pd.notna(row.get("Date")) else "",
+                "supplier": str(row.get("Supplier", "")).strip(),
+                "deskripsi": str(row.get("Deskripsi", "")).strip(),
+                "qty": float(pd.to_numeric(row.get("Qty", 0), errors="coerce") or 0),
+                "unit_price": float(pd.to_numeric(row.get("Unit Price", 0), errors="coerce") or 0),
+                "total_price": float(pd.to_numeric(row.get("Total Price", 0), errors="coerce") or 0),
+                "payment": str(row.get("Payment", "")).strip(),
+                "delivery": str(row.get("Delivery", "")).strip(),
+                "project": str(row.get("Project", "")).strip(),
+            }
+        )
+    return rows
+
+
 def build_manual_editor_dataframe(rows):
     display_rows = []
     for row in rows:
@@ -1462,7 +1415,6 @@ def cached_load_file(file_bytes, source_name="Project Costing"):
 def cached_load_po(file_bytes):
     return load_po_data(file_bytes)
 
-
 def render_sidebar():
     with st.sidebar:
         logo_path = os.path.join(APP_DIR, "Logo KTT.png")
@@ -1526,29 +1478,62 @@ def drop_dashboard_headers(df_all):
     return data.loc[~header_like_mask].copy()
 
 
+def normalize_dashboard_title(value):
+    text = " ".join(str(value or "").replace("_", " ").split()).strip()
+    if not text:
+        return ""
+    if text.lower() in {"nan", "none", "-", "project", "project costing"}:
+        return ""
+    return text
+
+
+def resolve_dashboard_title(df_all, fallback_name):
+    fallback = normalize_dashboard_title(fallback_name) or "Project"
+    candidate_columns = ["Project", "project", "Project Name", "Nama Project", "Project_Name"]
+    for column in candidate_columns:
+        if column not in df_all.columns:
+            continue
+        values = (
+            df_all[column]
+            .dropna()
+            .astype(str)
+            .map(normalize_dashboard_title)
+        )
+        values = values[values.ne("")]
+        if values.empty:
+            continue
+        counts = values.value_counts()
+        if not counts.empty:
+            return counts.index[0]
+    return fallback
+
+
 def store_dataset(df_all, file_name, po_data=None):
     df_all = drop_dashboard_headers(df_all)
+    dashboard_title = resolve_dashboard_title(df_all, file_name)
     has_package = bool(df_all["Tipe_Item"].fillna("").astype(str).eq("Komponen Sepaket").any())
     st.session_state["df_all"] = df_all
     st.session_state["df_fin"] = df_all[df_all["Tipe_Item"].isin(["Item Satuan", "Item Sepaket"])].copy()
     st.session_state["df_scope"] = df_all[df_all["Tipe_Item"] == "Komponen Sepaket"].copy()
     st.session_state["po_data"] = po_data if po_data is not None else None
-    st.session_state["file_name"] = file_name
+    st.session_state["file_name"] = dashboard_title
+    st.session_state["source_file_name"] = file_name
     st.session_state["has_package_mode"] = has_package
     st.session_state["dashboard_mode"] = "package" if has_package else "standard"
-    reset_action_tracker(file_name)
+    reset_action_tracker(dashboard_title)
     return df_all
 
 
 def ensure_manual_workspace_state():
     if "manual_costing_rows" not in st.session_state:
         st.session_state["manual_costing_rows"] = [blank_manual_costing_row("1")]
+    if "manual_po_rows" not in st.session_state:
+        st.session_state["manual_po_rows"] = []
     st.session_state.setdefault("manual_project_lookup", "")
     st.session_state.setdefault("manual_project_code", "")
     st.session_state.setdefault("manual_project_name", "")
     st.session_state.setdefault("manual_project_status", "Active")
     st.session_state.setdefault("costing_entry_mode", "upload")
-    st.session_state.setdefault("project_library_show_recent", True)
 
 
 def render_excel_upload_workflow():
@@ -1558,15 +1543,15 @@ def render_excel_upload_workflow():
         <div class='upload-top'>
             <div style='font-size:22px;font-weight:900;color:#1A5276;margin-bottom:8px'>Upload Project Workbook</div>
             <div style='font-size:14px;color:#5D6D7E;line-height:1.85'>
-                Drag and drop or browse an <b>.xlsx</b> project workbook from your device.<br>
-                The system will read the source file, prepare the costing structure automatically, and open the analysis dashboard without requiring manual rework.
+                Drag and drop an <b>.xlsx</b> workbook here, or browse your device to select the source project file.<br>
+                The system will process the costing workbook automatically and launch the analysis dashboard with the structured project data applied.
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
     uploaded = st.file_uploader(
-        "Upload file costing project",
+        "Upload project costing workbook",
         type=["xlsx"],
         key="main_upload",
         label_visibility="collapsed",
@@ -1580,14 +1565,6 @@ def render_excel_upload_workflow():
             df_all = cached_load_file(file_bytes, file_name)
             po_data = cached_load_po(file_bytes)
             df_all = store_dataset(df_all, file_name, po_data)
-            save_project_library_entry(
-                entry_key=f"upload::{file_name.strip().lower()}",
-                source="upload",
-                file_name=file_name,
-                df_all=df_all,
-                po_data=po_data,
-                project_name=file_name,
-            )
             save_upload_history(
                 file_name,
                 file_bytes,
@@ -1598,180 +1575,49 @@ def render_excel_upload_workflow():
         st.rerun()
 
 
-def render_project_library():
-    entries = list_project_library_entries()
-    if not entries:
-        st.markdown("<div class='manual-history-empty'>Belum ada project yang tersimpan.</div>", unsafe_allow_html=True)
-        return
-
-    default_pick = st.session_state.get("project_library_pick")
-    if not default_pick or not resolve_project_library_entry(default_pick):
-        st.session_state["project_library_pick"] = entries[0]["label"]
-
-    def _fmt_short(dt_value):
-        try:
-            return datetime.fromisoformat(str(dt_value)).strftime("%d %b %Y, %H:%M")
-        except Exception:
-            return str(dt_value or "-")
-
-    def _badge(text, kind):
-        return f"<span class='library-badge {kind}'>{escape(text)}</span>"
-
-    def _status_class(status):
-        value = str(status or "").strip().lower()
-        return {
-            "active": "active",
-            "draft": "draft",
-            "completed": "completed",
-            "archived": "archived",
-        }.get(value, "active")
-
-    def _source_label(entry):
-        return "Upload Excel" if entry.get("source") == "upload" else "Manual Entry"
-
-    def _mode_label(entry):
-        return "Package" if entry.get("has_package_mode") else "Standard"
-
-    search_query = st.text_input(
-        "Search project",
-        value=st.session_state.get("project_library_search", ""),
-        key="project_library_search",
-        placeholder="Cari nama atau kode project",
-    )
-    filtered_entries = entries
-    if search_query.strip():
-        q = search_query.strip().lower()
-        filtered_entries = [
-            entry for entry in filtered_entries
-            if q in str(entry.get("project_name", "")).lower()
-            or q in str(entry.get("project_code", "")).lower()
-            or q in str(entry.get("label", "")).lower()
-        ]
-
-    if filtered_entries:
-        selected_entry = resolve_project_library_entry(st.session_state.get("project_library_pick"))
-        selected_key = selected_entry["entry_key"] if selected_entry else None
-        if not selected_key or all(entry["entry_key"] != selected_key for entry in filtered_entries):
-            st.session_state["project_library_pick"] = filtered_entries[0]["label"]
-        selected_entry = resolve_project_library_entry(st.session_state.get("project_library_pick"))
-    else:
-        selected_entry = None
-
-    st.markdown("<div class='manual-history-title' style='font-size:16px;margin-top:6px'>Project Archive</div>", unsafe_allow_html=True)
-    if not filtered_entries:
-        st.markdown(
-            "<div class='library-empty'><div class='library-empty-title'>No matching projects</div><div>Coba ubah kata kunci pencarian.</div></div>",
-            unsafe_allow_html=True,
-        )
-    for entry in filtered_entries:
-        source_label = _source_label(entry)
-        status_label = entry["project_status"] or "-"
-        package_label = _mode_label(entry)
-        is_selected = bool(selected_entry and selected_entry["entry_key"] == entry["entry_key"])
-        card_class = "project-card active" if is_selected else "project-card"
-        export_workbook = build_project_library_workbook(entry)
-
-        st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
-        card_col, action_col = st.columns([4.4, 2.0], gap="medium")
-        with card_col:
-            st.markdown(
-                (
-                    f"<div class='{card_class}'>"
-                    f"<div class='project-card-title'>{escape(entry['project_name'] or entry['label'])}</div>"
-                    f"<div class='project-card-code'>{escape(entry['project_code'] or 'No code')}</div>"
-                    f"<div class='project-card-sub'>{escape(source_label)} | {escape(package_label)} | {escape(status_label)}</div>"
-                    f"<div class='project-card-sub'>Last updated: {escape(_fmt_short(entry.get('updated_at')))}</div>"
-                    f"<div class='project-card-sub'>{int(entry.get('row_count', 0) or 0):,} rows</div>"
-                    "</div>"
-                ),
-                unsafe_allow_html=True,
-            )
-            if st.button(
-                "Select",
-                key=f"project_library_pick_{entry['entry_key']}",
-                use_container_width=False,
-                type="secondary" if not is_selected else "primary",
-            ):
-                st.session_state["project_library_pick"] = entry["label"]
-                st.rerun()
-        with action_col:
-            st.caption("Project Actions")
-            action_options = ["Open Dashboard", "Open Table", "Delete Project"]
-            selected_action = st.selectbox(
-                "Select action",
-                action_options,
-                key=f"project_library_action_{entry['entry_key']}",
-                label_visibility="collapsed",
-            )
-            run_disabled = selected_action == "Open Table" and not bool(entry.get("manual_rows"))
-            if st.button("Run Action", use_container_width=True, key=f"project_library_run_action_{entry['entry_key']}"):
-                st.session_state["project_library_pick"] = entry["label"]
-                if selected_action == "Open Dashboard":
-                    if open_library_dashboard(entry):
-                        st.rerun()
-                    else:
-                        st.warning("The selected project does not contain a dashboard-ready dataset.")
-                elif selected_action == "Open Table":
-                    if not bool(entry.get("manual_rows")):
-                        st.info("Open Table is available only for worksheet-based projects.")
-                    else:
-                        load_manual_project_into_state(entry)
-                        st.session_state["costing_entry_mode"] = "manual"
-                        st.rerun()
-                elif selected_action == "Delete Project":
-                    delete_project_library_entry(entry["entry_key"])
-                    if st.session_state.get("manual_project_code") == entry.get("project_code"):
-                        st.session_state["manual_project_code"] = ""
-                        st.session_state["manual_project_name"] = ""
-                        st.session_state["manual_project_status"] = "Active"
-                        st.session_state["manual_costing_rows"] = [blank_manual_costing_row("1")]
-                    st.rerun()
-            if run_disabled:
-                st.caption("Open Table is available only for worksheet-based projects.")
-            st.download_button(
-                "Download Excel",
-                data=export_workbook or b"",
-                file_name=f"{(entry.get('project_code') or entry.get('file_name') or 'project')}_manual_costing.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                disabled=not bool(export_workbook),
-                key=f"project_library_download_excel_{entry['entry_key']}",
-            )
-
-
 def render_manual_costing_workflow():
     ensure_manual_workspace_state()
+    saved_projects = list_manual_projects()
     st.markdown(
         """
         <div class='manual-intro-card'>
-            <div class='manual-intro-eyebrow'>Costing Worksheet</div>
+            <div class='manual-intro-eyebrow'>Lembar Costing</div>
             <div class='manual-intro-body'>
-                Use this worksheet to enter costing data directly in the system.
-                Derived values such as <b>Extended BP</b>, <b>Extended Actual</b>, <b>Extended Unit Price</b>,
-                <b>Budget Variance</b>, and <b>Budget Status</b> are calculated automatically.
+                Gunakan area ini untuk menyusun costing project secara langsung di dalam aplikasi.
+                Perhitungan turunan seperti <b>Extended BP</b>, <b>Extended Actual</b>, <b>Extended Unit Price</b>,
+                <b>Selisih Budget</b>, dan <b>Status Budget</b> dihitung otomatis agar worksheet tetap rapi dan siap dianalisis.
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.markdown("<div class='manual-section-title'>Project Setup</div>", unsafe_allow_html=True)
+    st.markdown("<div class='manual-section-title'>Informasi Proyek</div>", unsafe_allow_html=True)
     with st.container():
-        p1, p2, p3 = st.columns([1.1, 1.7, 0.8], gap="medium")
+        p0, p1, p2, p3 = st.columns([1.5, 1.0, 1.6, 0.8], gap="medium")
+        with p0:
+            saved_labels = [""] + [project["label"] for project in saved_projects]
+            current_lookup = st.session_state.get("manual_project_lookup", "")
+            default_index = saved_labels.index(current_lookup) if current_lookup in saved_labels else 0
+            selected_lookup = st.selectbox("Project Tersimpan", saved_labels, index=default_index, key="manual_project_lookup_select")
+            if selected_lookup != current_lookup:
+                st.session_state["manual_project_lookup"] = selected_lookup
         with p1:
             st.text_input("Kode Project", key="manual_project_code")
         with p2:
             st.text_input("Nama Project", key="manual_project_name")
         with p3:
-            st.selectbox("Status", MANUAL_STATUS_OPTIONS, key="manual_project_status")
+            st.selectbox("Status Proyek", MANUAL_STATUS_OPTIONS, key="manual_project_status")
 
+    st.markdown("<div class='manual-section-title'>Data Costing</div>", unsafe_allow_html=True)
+    st.caption("Isi item costing utama di tabel berikut. Kolom hasil perhitungan akan diperbarui otomatis setelah nilai budget, actual, dan unit price diisi.")
     editor_df = build_manual_editor_dataframe(st.session_state["manual_costing_rows"])
     edited_df = st.data_editor(
         editor_df,
         use_container_width=True,
         hide_index=True,
         key="manual_costing_editor_streamlit",
-        height=500,
+        height=460,
         num_rows="dynamic",
         row_height=42,
         disabled=[
@@ -1813,12 +1659,69 @@ def render_manual_costing_workflow():
     )
     st.session_state["manual_costing_rows"] = editor_dataframe_to_rows(edited_df)
 
+    st.markdown("<div class='manual-section-title'>PO Pendukung (Opsional)</div>", unsafe_allow_html=True)
     st.markdown(
-        "<div class='manual-action-note'>Gunakan <b>Analyze</b> setelah tabel siap agar hasil costing langsung masuk ke dashboard. Jika ada satu row yang salah, cukup edit atau hapus row tersebut langsung di tabel lalu jalankan <b>Analyze</b> lagi.</div>",
+        "<div class='manual-history-note'>Tambahkan data PO/SPK jika tersedia. Data ini akan ikut dibawa ke tab PO & Dokumen dan ke workbook hasil export agar dokumentasi proyek tetap lengkap.</div>",
+        unsafe_allow_html=True,
+    )
+    po_import = st.file_uploader(
+        "Impor file PO pendukung",
+        type=["xlsx"],
+        key="manual_po_upload",
+    )
+    po_toolbar1, po_toolbar2, po_toolbar3 = st.columns([1, 1, 1], gap="small")
+    with po_toolbar1:
+        if st.button("Impor File PO", use_container_width=True, disabled=po_import is None):
+            imported_po_df = load_po_data(po_import.getvalue()) if po_import is not None else pd.DataFrame()
+            if imported_po_df.empty:
+                st.warning("File PO belum bisa dibaca. Pastikan ada kolom seperti Document No, Date, Supplier, dan Total Price.")
+            else:
+                st.session_state["manual_po_rows"] = po_dataframe_to_rows(imported_po_df)
+                st.rerun()
+    with po_toolbar2:
+        if st.button("Input PO Manual", use_container_width=True):
+            st.session_state["manual_po_rows"].append(blank_manual_po_row())
+            st.rerun()
+    with po_toolbar3:
+        if st.button("Clear PO", use_container_width=True):
+            st.session_state["manual_po_rows"] = []
+            st.rerun()
+    po_rows_ready = sanitize_manual_po_rows(st.session_state["manual_po_rows"])
+    if po_rows_ready or st.session_state["manual_po_rows"]:
+        po_editor_df = build_manual_po_editor_dataframe(st.session_state["manual_po_rows"])
+        edited_po_df = st.data_editor(
+            po_editor_df,
+            use_container_width=True,
+            hide_index=True,
+            key="manual_po_editor_streamlit",
+            height=240,
+            num_rows="dynamic",
+            row_height=40,
+            column_config={
+                "Document No": st.column_config.TextColumn("Document No", width="medium"),
+                "Document Type": st.column_config.SelectboxColumn("Document Type", options=["PO", "SPK"], width="small"),
+                "Date": st.column_config.TextColumn("Date", width="small", help="Format bebas, mis. 2026-05-07"),
+                "Supplier": st.column_config.TextColumn("Supplier", width="medium"),
+                "Deskripsi": st.column_config.TextColumn("Deskripsi", width="large"),
+                "Qty": st.column_config.NumberColumn("Qty", width="small", format="%.2f"),
+                "Unit Price": st.column_config.TextColumn("Unit Price", width="medium"),
+                "Total Price": st.column_config.TextColumn("Total Price", width="medium"),
+                "Payment": st.column_config.TextColumn("Payment", width="medium"),
+                "Delivery": st.column_config.TextColumn("Delivery", width="medium"),
+                "Project": st.column_config.TextColumn("Project", width="medium"),
+            },
+        )
+        st.session_state["manual_po_rows"] = po_editor_dataframe_to_rows(edited_po_df)
+    else:
+        st.caption("Belum ada data PO pendukung. Upload file PO atau klik `Input PO Manual` jika project memang punya dokumen PO/SPK.")
+
+    st.markdown(
+        "<div class='manual-action-note'>Setelah data siap, jalankan <b>Analyze</b> untuk membuka dashboard project. Jika ada koreksi, cukup ubah baris yang diperlukan lalu jalankan kembali tanpa harus membuat worksheet baru.</div>",
         unsafe_allow_html=True,
     )
 
     export_rows = sanitize_manual_costing_rows(st.session_state["manual_costing_rows"])
+    export_po_rows = sanitize_manual_po_rows(st.session_state["manual_po_rows"])
     export_ready = bool(export_rows and str(st.session_state.get("manual_project_code", "")).strip() and str(st.session_state.get("manual_project_name", "")).strip())
     workbook_bytes = None
     if export_ready:
@@ -1827,33 +1730,34 @@ def render_manual_costing_workflow():
             str(st.session_state.get("manual_project_name", "")).strip(),
             str(st.session_state.get("manual_project_status", "Active")).strip(),
             export_rows,
+            export_po_rows,
         )
 
     st.markdown("<div class='manual-toolbar-wrap'>", unsafe_allow_html=True)
     b1, b2, b3, b4, b5 = st.columns([1, 0.9, 0.95, 1.1, 0.9], gap="small")
     with b1:
-        if st.button("Load", use_container_width=True):
+        if st.button("Load Project", use_container_width=True):
             project_ref = (
                 st.session_state.get("manual_project_lookup")
                 or st.session_state.get("manual_project_code")
                 or st.session_state.get("manual_project_name")
             )
-            selected = resolve_project_library_entry(project_ref)
-            if not selected or not selected.get("manual_rows"):
-                st.warning("Project manual belum ditemukan atau belum memiliki worksheet manual.")
+            selected = resolve_manual_project(project_ref)
+            if not selected:
+                st.warning("Project manual belum ditemukan di penyimpanan worksheet.")
             else:
                 load_manual_project_into_state(selected)
                 st.rerun()
     with b2:
-        if st.button("Add Row", use_container_width=True):
+        if st.button("Add Costing Row", use_container_width=True):
             next_number = len(st.session_state["manual_costing_rows"]) + 1
             st.session_state["manual_costing_rows"].append(blank_manual_costing_row(str(next_number)))
             st.rerun()
     with b3:
         st.download_button(
-            "Export",
+            "Download Project Workbook",
             data=workbook_bytes or b"",
-            file_name=f"{str(st.session_state.get('manual_project_code', 'manual_costing')).strip() or 'manual_costing'}_manual_costing.xlsx",
+            file_name=f"{str(st.session_state.get('manual_project_code', 'project')).strip() or 'project'}_project_workbook.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
             disabled=not bool(workbook_bytes),
@@ -1870,25 +1774,16 @@ def render_manual_costing_workflow():
                 if not manual_rows:
                     st.warning("Belum ada baris costing manual yang siap dianalisis.")
                 else:
+                    manual_po_df = build_manual_po_dataframe(st.session_state["manual_po_rows"])
                     df_all = build_manual_costing_dataframe(manual_rows)
-                    store_dataset(df_all, project_name, None)
+                    store_dataset(df_all, project_name, manual_po_df)
                     st.session_state["manual_project_lookup"] = f"{project_code} - {project_name}"
-                    save_manual_project_rows(project_code, project_name, project_status, manual_rows)
-                    save_project_library_entry(
-                        entry_key=project_code,
-                        source="manual",
-                        file_name=project_name,
-                        df_all=df_all,
-                        po_data=None,
-                        manual_rows=manual_rows,
-                        project_code=project_code,
-                        project_name=project_name,
-                        project_status=project_status,
-                    )
+                    save_manual_project_rows(project_code, project_name, project_status, manual_rows, export_po_rows)
                     st.rerun()
     with b5:
-        if st.button("Clear", use_container_width=True):
+        if st.button("Reset Worksheet", use_container_width=True):
             st.session_state["manual_costing_rows"] = [blank_manual_costing_row("1")]
+            st.session_state["manual_po_rows"] = []
             st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
 
@@ -1898,6 +1793,9 @@ def render_upload_page():
     st.markdown("<div style='margin-top:30px'></div>", unsafe_allow_html=True)
     logo_path = os.path.join(APP_DIR, "Logo KTT.png")
     current_mode = st.session_state.get("costing_entry_mode", "upload")
+    if current_mode not in {"upload", "manual"}:
+        current_mode = "upload"
+        st.session_state["costing_entry_mode"] = current_mode
     top_left, top_center, top_right = st.columns([1, 2, 1])
     if os.path.exists(logo_path):
         with top_center:
@@ -1912,17 +1810,11 @@ def render_upload_page():
             "</div>"
         )
         if current_mode == "upload":
+            intro_html += ""
+        else:
             intro_html += (
                 "<div style='font-size:15px;color:#5D6D7E;margin-top:8px;line-height:1.8'>"
-                "Upload a source costing workbook to review budget position, actual cost, margin, operational insight, "
-                "and follow-up priorities in one structured dashboard."
-                "</div>"
-            )
-        elif current_mode == "library":
-            intro_html += (
-                "<div style='font-size:15px;color:#5D6D7E;margin-top:8px;line-height:1.8'>"
-                "Reopen archived projects, continue to the dashboard, access saved worksheets, "
-                "or download the project workbook from a single archive."
+                "Input lembar costing langsung di aplikasi, simpan per proyek, lalu kirim hasilnya ke dashboard kapan saja."
                 "</div>"
             )
         intro_html += "</div>"
@@ -1935,13 +1827,13 @@ def render_upload_page():
             <div class='entry-switch-wrap'>
                 <div class='entry-switch-title'>Workflow Selection</div>
                 <div class='entry-switch-copy'>
-                    Choose how you want to continue: upload a workbook, work from the costing worksheet, or reopen a saved project.
+                    Select the workflow that best fits your project: upload an existing workbook or work directly from the costing worksheet.
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
-        m1, m2, m3 = st.columns([1, 1, 1], gap="small")
+        m1, m2 = st.columns([1, 1], gap="small")
         with m1:
             if st.button(
                 "Upload Workbook",
@@ -1958,23 +1850,11 @@ def render_upload_page():
             ):
                 st.session_state["costing_entry_mode"] = "manual"
                 st.rerun()
-        with m3:
-            if st.button(
-                "Project Archive",
-                type="primary" if current_mode == "library" else "secondary",
-                use_container_width=True,
-            ):
-                st.session_state["costing_entry_mode"] = "library"
-                st.rerun()
     st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
     if current_mode == "upload":
         left, center, right = st.columns([1, 2, 1])
         with center:
             render_excel_upload_workflow()
-    elif current_mode == "library":
-        lib_left, lib_center, lib_right = st.columns([1, 2.4, 1])
-        with lib_center:
-            render_project_library()
     else:
         render_manual_costing_workflow()
     st.markdown(
@@ -1987,11 +1867,11 @@ def render_upload_page():
 def render_header(file_name):
     has_package_mode = bool(st.session_state.get("has_package_mode", False))
     subtitle = (
-        "Dashboard ini menyajikan ringkasan posisi anggaran, realisasi biaya, margin, serta prioritas tindak lanjut "
-        "untuk membantu evaluasi kinerja biaya proyek dan mendukung pengambilan keputusan manajemen secara lebih cepat dan terarah."
+        "This dashboard consolidates budget position, actual cost, margin performance, and follow-up priorities "
+        "to support faster and more disciplined project cost review."
         if has_package_mode
-        else "Dashboard ini menyajikan ringkasan posisi anggaran, realisasi biaya, margin, dan area tindak lanjut "
-        "untuk proyek dengan struktur item satuan tanpa paket harga, sehingga pembacaan biaya lebih fokus pada item aktual dan kategori kerja."
+        else "This dashboard presents budget position, actual cost, margin performance, and priority follow-up areas "
+        "to support structured review of project cost performance."
     )
     main_col, time_col, action_col = st.columns([4.25, 1.55, 1.2], gap="medium")
     with main_col:
@@ -2013,6 +1893,20 @@ def render_header(file_name):
             df = st.session_state["df_fin"].copy()
             metrics = compute_metrics(df, st.session_state["df_scope"])
             summary_text = build_executive_summary(file_name, df, metrics)
+            project_workbook = build_project_workbook_buffer(
+                project_name=file_name,
+                costing_df=prepare_data_export_frame(st.session_state.get("df_all", df)),
+                po_df=st.session_state.get("po_data"),
+                project_code=str(st.session_state.get("manual_project_code", "")).strip(),
+                project_status=str(st.session_state.get("manual_project_status", "")).strip(),
+            )
+            st.download_button(
+                "Download Project Workbook",
+                project_workbook,
+                file_name=f"{file_name.replace(' ', '_').lower()}_project_workbook.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
             st.download_button(
                 "Download Summary",
                 summary_text.encode("utf-8"),
@@ -2021,14 +1915,13 @@ def render_header(file_name):
                 use_container_width=True,
             )
         if st.button("Exit Project", use_container_width=True):
-            for key in ["df_all", "df_fin", "df_scope", "po_data", "file_name", "processed_preview", "show_processed_notice", "has_package_mode", "dashboard_mode"]:
+            for key in ["df_all", "df_fin", "df_scope", "po_data", "file_name", "source_file_name", "processed_preview", "show_processed_notice", "has_package_mode", "dashboard_mode"]:
                 st.session_state.pop(key, None)
             st.rerun()
 
 
 def render_kpis(df, df_fin, df_scope, metrics):
     has_package_mode = bool(st.session_state.get("has_package_mode", False))
-    st.markdown("<div class='section-label'>Angka Utama Proyek</div>", unsafe_allow_html=True)
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.markdown(kpi("Total Budget", format_idr(metrics["total_bp"]), "Biaya yang direncanakan", "blue"), unsafe_allow_html=True)
     c2.markdown(
@@ -2060,7 +1953,6 @@ def render_kpis(df, df_fin, df_scope, metrics):
         unsafe_allow_html=True,
     )
 
-    st.markdown("<div class='section-label'>Status Item Utama</div>", unsafe_allow_html=True)
     d1, d2, d3, d4, d5 = st.columns(5)
     d1.markdown(
         kpi("Overbudget", f"{metrics['counts']['overbudget']} item", format_idr(abs(metrics["overbudget_df"]["Selisih_Budget"].sum())), "red"),
@@ -2139,64 +2031,79 @@ def render_alerts(metrics):
     st.markdown("<hr style='border:none;border-top:1px solid #E5E8EC;margin:14px 0'>", unsafe_allow_html=True)
 
 
+def render_management_followup_table(df):
+    followup_df = build_management_followup_table(df)
+    if followup_df.empty:
+        st.markdown(alert_box("Belum ada isu prioritas yang perlu ditindaklanjuti dari filter aktif.", "ok"), unsafe_allow_html=True)
+        return
+
+    followup_show = followup_df.copy()
+    followup_show["Nilai Dampak"] = followup_show["Nilai Dampak"].apply(format_idr)
+    st.dataframe(followup_show, use_container_width=True, hide_index=True, height=340)
+
+
+def render_data_quality_summary(df_all):
+    quality_checks, quality_score = build_data_quality_checks(df_all)
+    qc_cols = st.columns(4)
+    qc_cols[0].markdown(
+        info_box("Skor Kualitas", f"{quality_score}/100", "Menunjukkan kesiapan data untuk audit dan pembahasan manajemen.", "yellow"),
+        unsafe_allow_html=True,
+    )
+    qc_cols[1].markdown(
+        info_box(
+            "Deskripsi Kosong",
+            str(next((c["value"] for c in quality_checks if c["label"] == "Deskripsi kosong"), 0)),
+            "Baris tanpa deskripsi membuat penelusuran item menjadi lebih sulit.",
+            "yellow",
+        ),
+        unsafe_allow_html=True,
+    )
+    qc_cols[2].markdown(
+        info_box(
+            "Actual Ada, UP Nol",
+            str(next((c["value"] for c in quality_checks if c["label"] == "Actual ada, UP nol"), 0)),
+            "Perlu dicek apakah ini biaya internal atau biaya yang belum teralokasi.",
+            "orange",
+        ),
+        unsafe_allow_html=True,
+    )
+    qc_cols[3].markdown(
+        info_box(
+            "Duplikasi Potensial",
+            str(next((c["value"] for c in quality_checks if c["label"] == "Baris potensial duplikat"), 0)),
+            "Periksa item serupa agar angka tidak dihitung ganda.",
+            "red",
+        ),
+        unsafe_allow_html=True,
+    )
+    with st.expander("Lihat detail kualitas data"):
+        quality_table = {
+            "Pemeriksaan": [c["label"] for c in quality_checks],
+            "Jumlah": [c["value"] for c in quality_checks],
+            "Status": [c["status"].upper() for c in quality_checks],
+            "Catatan": [c["detail"] for c in quality_checks],
+        }
+        st.dataframe(quality_table, use_container_width=True, hide_index=True)
+
+
 def render_tab_finance(df, df_all, metrics):
     has_package_mode = bool(st.session_state.get("has_package_mode", False))
     category_summary = build_category_summary_display(df, df_all)
-    margin_table = build_margin_table(df)
-    variance_info = build_budget_variance_explanation(metrics)
     category_axis_labels = category_summary["Kategori_Tampil"].apply(wrap_axis_label) if not category_summary.empty else []
 
-    section_title("Makna Angka Utama", "teal")
-    c1, c2, c3 = st.columns(3)
-    c1.markdown(
-        info_box(
-            "Selisih Budget (BP - Actual)",
-            format_idr(abs(metrics["budget_gap"])),
-            "Jika hasilnya surplus berarti actual masih lebih rendah dari budget. Jika defisit berarti biaya sudah melebihi rencana dan perlu investigasi.",
-            "green" if metrics["budget_gap"] >= 0 else "red",
+    section_title("Ringkasan Keuangan", "teal")
+    status_text = "surplus" if metrics["budget_gap"] >= 0 else "defisit"
+    st.markdown(
+        alert_box(
+            f"Tab ini merangkum posisi biaya proyek saat ini. Fokus utama adalah pembacaan surplus atau defisit budget, margin proyek, dan kategori yang paling memengaruhi hasil proyek.",
+            "info",
         ),
         unsafe_allow_html=True,
     )
-    c2.markdown(
-        info_box(
-            "Margin Proyek (UP - Actual)",
-            f"{format_idr(metrics['margin_value'])} | {metrics['margin_pct']:.1f}%",
-            "Margin menunjukkan ruang keuntungan proyek berdasarkan harga jual ke klien setelah dikurangi biaya riil yang sudah keluar.",
-            "green" if metrics["margin_value"] >= 0 else "red",
-        ),
-        unsafe_allow_html=True,
+    st.caption(
+        f"Posisi saat ini menunjukkan {status_text} budget sebesar {format_idr(abs(metrics['budget_gap']))} "
+        f"dengan margin proyek {format_idr(metrics['margin_value'])} ({metrics['margin_pct']:.1f}%)."
     )
-    c3.markdown(
-        info_box(
-            "Utilization Rate",
-            f"{metrics['utilization']:.1f}%",
-            "Utilization mengukur seberapa besar budget yang sudah terserap. Angka di atas 100% berarti aktual sudah melewati budget.",
-            "teal" if metrics["utilization"] <= 100 else "orange",
-        ),
-        unsafe_allow_html=True,
-    )
-
-    section_title("Perhitungan Surplus / Defisit Budget", "orange")
-    v1, v2 = st.columns([1.1, 1])
-    with v1:
-        st.markdown(
-            info_box(
-                variance_info["formula"],
-                variance_info["calculation"],
-                f"<b>Status:</b> {variance_info['status']}<br>{variance_info['finance_meaning']}",
-                variance_info["tone"],
-            ),
-            unsafe_allow_html=True,
-        )
-    with v2:
-        st.markdown(
-            alert_box(
-                f"<b>Keputusan manajemen:</b> {variance_info['management_action']}<br>"
-                f"<b>Utilization:</b> {variance_info['utilization']:.1f}% dari budget.",
-                "warn" if variance_info["tone"] in ["yellow", "red"] else "info",
-            ),
-            unsafe_allow_html=True,
-        )
 
     section_title("Ringkasan per Kategori", "purple")
     if not category_summary.empty:
@@ -2231,34 +2138,10 @@ def render_tab_finance(df, df_all, metrics):
                 unsafe_allow_html=True,
             )
 
-    section_title("Grafik Ringkasan Keuangan", "teal")
-    left, right = st.columns([3, 2])
-    with left:
-        wf_values = [
-            metrics["total_bp"],
-            metrics["saving_df"]["Selisih_Budget"].sum(),
-            metrics["overbudget_df"]["Selisih_Budget"].sum(),
-            -metrics["unplanned_df"]["Ext_Actual"].sum(),
-            metrics["total_act"],
-        ]
-        fig_wf = go.Figure(
-            go.Waterfall(
-                orientation="v",
-                measure=["absolute", "relative", "relative", "relative", "total"],
-                x=["Total Budget", "(+) Saving", "(-) Overbudget", "(-) Biaya Tak Terencana", "Net Actual"],
-                y=[v / IDR_M for v in wf_values],
-                text=[format_idr(v) for v in wf_values],
-                textposition="outside",
-                textfont=dict(size=12, color="#1C2833"),
-                connector=dict(line=dict(color="#BDC3C7", width=1, dash="dot")),
-                increasing=dict(marker_color="#1E8449"),
-                decreasing=dict(marker_color="#E74C3C"),
-                totals=dict(marker_color="#1A5276"),
-            )
-        )
-        fig_wf.update_layout(**LAYOUT_BASE, height=420, yaxis=dict(**AX, title="Juta Rupiah"), margin=dict(t=40, b=20, l=10, r=10))
-        st.plotly_chart(fig_wf, use_container_width=True)
-    with right:
+    section_title("Sumber Surplus / Defisit per Kategori", "teal")
+    if category_summary.empty:
+        st.markdown(alert_box("Belum ada data kategori yang bisa ditampilkan dari filter aktif.", "info"), unsafe_allow_html=True)
+    else:
         fig_gap = go.Figure(
             go.Bar(
                 x=category_axis_labels,
@@ -2274,85 +2157,31 @@ def render_tab_finance(df, df_all, metrics):
         fig_gap.update_layout(**LAYOUT_BASE, height=420, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), xaxis=dict(**AX, automargin=True), margin=dict(t=60, b=44, l=10, r=80))
         st.plotly_chart(fig_gap, use_container_width=True)
 
-    group_chart = go.Figure()
-    group_chart.add_bar(x=category_axis_labels, y=category_summary["Budget"] / IDR_M, name="Budget", marker_color="#AED6F1")
-    group_chart.add_bar(x=category_axis_labels, y=category_summary["Actual"] / IDR_M, name="Actual", marker_color="#1A5276")
-    group_chart.add_bar(x=category_axis_labels, y=category_summary["Sales"] / IDR_M, name="Harga Jual", marker_color="#A9DFBF")
-    group_chart.update_layout(**LAYOUT_BASE, barmode="group", height=380, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), xaxis=dict(**AX, automargin=True), legend=LEGEND_STYLE, margin=dict(t=72, b=44, l=10, r=20))
-    st.plotly_chart(group_chart, use_container_width=True)
-
-    section_title("Margin per Item", "teal")
-    st.markdown(
-        alert_box(
-            "Margin = Harga Jual - Biaya Riil. Warna hijau menunjukkan margin sehat, kuning margin tipis, dan merah berarti rugi atau berisiko.",
-            "info",
-        ),
-        unsafe_allow_html=True,
-    )
-    if not margin_table.empty:
-        fig_margin = go.Figure(
-            go.Bar(
-                x=margin_table["Margin_Pct"],
-                y=margin_table["Label"],
-                orientation="h",
-                marker_color=margin_table["Margin_Color"],
-                text=margin_table["Margin_Pct"].apply(lambda x: f"{x:.1f}%" if x == x else "-"),
-                textposition="outside",
-                textfont=dict(size=11, color="#1C2833"),
-                cliponaxis=False,
-                customdata=margin_table["Margin_Rp"] / IDR_M,
-                hovertemplate="%{y}<br>Margin: %{x:.1f}% | Rp %{customdata:.1f} jt<extra></extra>",
-            )
-        )
-        fig_margin.add_vline(x=0, line_color="#E74C3C", line_width=1.5, line_dash="dot")
-        fig_margin.add_vline(x=15, line_color="#E67E22", line_width=1, line_dash="dash")
-        fig_margin.update_layout(**LAYOUT_BASE, height=max(320, len(margin_table) * 46 + 60), uniformtext_minsize=10, uniformtext_mode="show", xaxis=dict(**AX, title="Margin %"), yaxis=dict(**AX, title=""), margin=dict(t=20, b=15, l=10, r=140))
-        st.plotly_chart(fig_margin, use_container_width=True)
-
 
 def render_tab_management(file_name, df, df_all, df_scope, metrics):
     quality_checks, quality_score = build_data_quality_checks(df_all)
     decision = build_management_decision_summary(file_name, df, metrics, quality_score)
     variance_info = build_budget_variance_explanation(metrics)
-    priority_df = build_priority_table(df)
-    package_meta = build_package_meta(df_all)
+    followup_df = build_management_followup_table(df)
 
-    section_title("Management Decision Dashboard", "purple")
+    section_title("Keputusan Manajemen", "purple")
     st.markdown(
         alert_box(
-            "Tab ini dibuat untuk menjawab pertanyaan manajemen: kondisi proyek sehat atau berisiko, dampak bisnisnya apa, dan keputusan apa yang perlu diambil minggu ini.",
+            "Tab ini difokuskan untuk membantu pembacaan status proyek, keputusan prioritas, dan tindak lanjut yang perlu diselesaikan dalam forum manajemen.",
             "info",
         ),
         unsafe_allow_html=True,
     )
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.markdown(kpi("Project Health", f"{decision['health_score']}/100", decision["status_note"], decision["tone"]), unsafe_allow_html=True)
-    c2.markdown(kpi("Budget Status", variance_info["status"], format_idr(abs(metrics["budget_gap"])), variance_info["tone"]), unsafe_allow_html=True)
-    c3.markdown(kpi("STOP Exposure", format_idr(metrics["stop_df"]["Ext_Actual"].sum()), "Actual pada item STOP", "red"), unsafe_allow_html=True)
+    c1.markdown(kpi("Kesehatan Proyek", f"{decision['health_score']}/100", decision["status_note"], decision["tone"]), unsafe_allow_html=True)
+    c2.markdown(kpi("Status Budget", variance_info["status"], format_idr(abs(metrics["budget_gap"])), variance_info["tone"]), unsafe_allow_html=True)
+    c3.markdown(kpi("Eksposur STOP", format_idr(metrics["stop_df"]["Ext_Actual"].sum()), "Actual pada item STOP", "red"), unsafe_allow_html=True)
     c4.markdown(kpi("Revenue Tertahan", format_idr(metrics["pending_service_df"]["Ext_Unit_Price"].sum()), "UP jasa belum terealisasi", "teal"), unsafe_allow_html=True)
 
-    section_title("Rumus Cepat untuk Manajemen", "orange")
-    st.markdown(
-        alert_box(
-            f"<b>{variance_info['formula']}</b><br>"
-            f"{variance_info['calculation']}<br>"
-            f"<b>Interpretasi:</b> {variance_info['finance_meaning']}<br>"
-            f"<b>Arahan:</b> {variance_info['management_action']}",
-            "warn" if variance_info["tone"] == "red" else "info",
-        ),
-        unsafe_allow_html=True,
-    )
-
-    section_title("Business Impact yang Perlu Dijelaskan", "teal")
-    impact_cols = st.columns(4)
-    for idx, item in enumerate(decision["business_impact"]):
-        with impact_cols[idx % 4]:
-            st.markdown(info_box(item["label"], item["value"], item["explanation"], item["tone"]), unsafe_allow_html=True)
-
-    section_title("Keputusan yang Disarankan", "orange")
+    section_title("Keputusan Prioritas", "orange")
     decision_rows = []
-    for item in decision["decisions"]:
+    for item in decision["decisions"][:5]:
         decision_rows.append(
             {
                 "Area": item["area"],
@@ -2361,135 +2190,22 @@ def render_tab_management(file_name, df, df_all, df_scope, metrics):
                 "Urgensi": item["urgency"],
             }
         )
-    st.dataframe(decision_rows, use_container_width=True, hide_index=True, height=250)
+    st.dataframe(decision_rows, use_container_width=True, hide_index=True, height=240)
 
-    section_title("Top Priority untuk Follow-up Mingguan", "red")
-    if priority_df.empty:
-        st.markdown(alert_box("Belum ada item prioritas tinggi dari data yang difilter.", "ok"), unsafe_allow_html=True)
-    else:
-        priority_show = priority_df[
-            [
-                c
-                for c in [
-                    "Deskripsi",
-                    "Kategori",
-                    "Kategori_Asli",
-                    "Jenis",
-                    "Ket",
-                    "Ext_BP",
-                    "Ext_Actual",
-                    "Priority_Level",
-                    "Priority_Score",
-                    "Priority_Reason",
-                ]
-                if c in priority_df.columns
-            ]
-        ].head(12).rename(
-            columns={
-                "Deskripsi": "Item",
-                "Ext_BP": "Budget",
-                "Ext_Actual": "Actual",
-                "Priority_Level": "Prioritas",
-                "Priority_Score": "Skor",
-                "Priority_Reason": "Alasan",
-            }
-        )
-        if "Kategori_Asli" in priority_show.columns:
-            priority_show["Kategori"] = priority_show["Kategori_Asli"].replace("", __import__("pandas").NA).fillna(priority_show["Kategori"])
-            priority_show = priority_show.drop(columns=["Kategori_Asli"])
-        priority_source = priority_df.head(12).copy()
-        priority_show["Item"] = priority_source.apply(lambda row: format_package_item_label_compact(row, package_meta), axis=1).values
-        for col in ["Budget", "Actual"]:
-            if col in priority_show.columns:
-                priority_show[col] = priority_show[col].apply(format_idr)
-        st.dataframe(priority_show, use_container_width=True, hide_index=True, height=390)
-
-
-def render_tab_comparison(file_name, df, df_scope):
-    section_title("Comparison Project", "blue")
+    section_title("Tabel Prioritas Manajemen", "red")
     st.markdown(
         alert_box(
-            "Gunakan tab ini untuk membandingkan project aktif dengan file project lain yang format datasetnya sama. "
-            "Fokus perbandingan: health score, surplus/defisit budget, margin, unplanned cost, STOP exposure, budget parkir, dan revenue tertahan.",
+            "Tabel ini menampilkan isu yang paling layak dibawa ke rapat mingguan, lengkap dengan nilai dampak, penanggung jawab, dan keputusan yang perlu ditetapkan.",
             "info",
         ),
         unsafe_allow_html=True,
     )
-
-    compare_files = st.file_uploader(
-        "Upload file project pembanding (.xlsx)",
-        type=["xlsx"],
-        accept_multiple_files=True,
-        key="comparison_tab_projects",
-    )
-
-    profiles = [build_project_profile(file_name, df, df_scope)]
-    if compare_files:
-        for uploaded in compare_files:
-            try:
-                file_bytes = uploaded.getvalue()
-                comp_name = uploaded.name.replace(".xlsx", "").replace("_", " ").title()
-                comp_all = cached_load_file(file_bytes, comp_name)
-                comp_fin = comp_all[comp_all["Tipe_Item"].isin(["Item Satuan", "Item Sepaket"])].copy()
-                comp_scope = comp_all[comp_all["Tipe_Item"] == "Komponen Sepaket"].copy()
-                profiles.append(build_project_profile(comp_name, comp_fin, comp_scope))
-            except Exception as exc:
-                st.markdown(alert_box(f"File {uploaded.name} gagal diproses: {exc}", "err"), unsafe_allow_html=True)
-
-    pd = __import__("pandas")
-    profile_df = pd.DataFrame(profiles)
-    if profile_df.empty:
-        return
-
-    c1, c2, c3, c4 = st.columns(4)
-    best_margin = profile_df.sort_values("Margin %", ascending=False).iloc[0]
-    highest_stop = profile_df.sort_values("STOP Actual", ascending=False).iloc[0]
-    highest_unplanned = profile_df.sort_values("Unplanned Cost", ascending=False).iloc[0]
-    lowest_health = profile_df.sort_values("Health Score", ascending=True).iloc[0]
-
-    c1.markdown(kpi("Margin Terbaik", str(best_margin["Project"]), f"{best_margin['Margin %']:.1f}% margin", "green"), unsafe_allow_html=True)
-    c2.markdown(kpi("STOP Tertinggi", str(highest_stop["Project"]), format_idr(highest_stop["STOP Actual"]), "red"), unsafe_allow_html=True)
-    c3.markdown(kpi("Unplanned Tertinggi", str(highest_unplanned["Project"]), format_idr(highest_unplanned["Unplanned Cost"]), "orange"), unsafe_allow_html=True)
-    c4.markdown(kpi("Paling Perlu Review", str(lowest_health["Project"]), f"Health {lowest_health['Health Score']}/100", "yellow"), unsafe_allow_html=True)
-
-    chart_df = profile_df.copy()
-    fig = go.Figure()
-    fig.add_bar(x=chart_df["Project"], y=chart_df["Margin"] / IDR_M, name="Margin", marker_color="#1A7A4A")
-    fig.add_bar(x=chart_df["Project"], y=chart_df["Unplanned Cost"] / IDR_M, name="Unplanned Cost", marker_color="#E67E22")
-    fig.add_bar(x=chart_df["Project"], y=chart_df["STOP Actual"] / IDR_M, name="STOP Actual", marker_color="#A93226")
-    fig.add_bar(x=chart_df["Project"], y=chart_df["Budget Parkir"] / IDR_M, name="Budget Parkir", marker_color="#2E86C1")
-    fig.update_layout(
-        **LAYOUT_BASE,
-        barmode="group",
-        height=410,
-        uniformtext_minsize=11,
-        uniformtext_mode="show",
-        yaxis=dict(**AX, title="Juta Rupiah"),
-        legend=LEGEND_STYLE,
-        margin=dict(t=72, b=28, l=10, r=20),
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-    display_df = profile_df.copy()
-    money_cols = [
-        "Budget",
-        "Actual",
-        "Harga Jual",
-        "Selisih Budget",
-        "Margin",
-        "Unplanned Cost",
-        "STOP Actual",
-        "Budget Parkir",
-        "Jasa Revenue Tertahan",
-        "Material Actual 0",
-    ]
-    for col in money_cols:
-        if col in display_df.columns:
-            display_df[col] = display_df[col].apply(format_idr)
-    for col in ["Margin %", "Utilization %"]:
-        if col in display_df.columns:
-            display_df[col] = display_df[col].apply(lambda x: f"{x:.1f}%")
-        st.dataframe(display_df, use_container_width=True, hide_index=True, height=320)
+    if followup_df.empty:
+        st.markdown(alert_box("Belum ada isu prioritas yang perlu ditindaklanjuti dari filter aktif.", "ok"), unsafe_allow_html=True)
+    else:
+        followup_show = followup_df.head(6).copy()
+        followup_show["Nilai Dampak"] = followup_show["Nilai Dampak"].apply(format_idr)
+        st.dataframe(followup_show, use_container_width=True, hide_index=True, height=280)
 
 
 def get_display_category(data):
@@ -3014,41 +2730,41 @@ def render_division_insights(df_all, metrics):
     if not low_margin_rows.empty:
         low_margin_rows = low_margin_rows.copy()
         low_margin_rows["Insight_Kondisi"] = low_margin_rows["Margin_Pct"].apply(
-            lambda x: "Margin tipis / review pricing" if x == x and x < 15 else "Margin sehat"
+            lambda x: "Margin tipis / perlu evaluasi harga" if x == x and x < 15 else "Margin sehat"
         )
 
     action_summary = summarize_action_board(
         file_name,
         [
-            (finance_rows, "Cost Control / Finance", "Review budget vs actual"),
+            (finance_rows, "Kendali Biaya / Finance", "Tinjau budget vs actual"),
             (accounting_rows, "Accounting / Admin Dokumen", "Verifikasi pencatatan"),
-            (project_rows, "Project / Site Control", "Konfirmasi progres lapangan"),
+            (project_rows, "Proyek / Pengendalian Lapangan", "Konfirmasi progres lapangan"),
             (procurement_rows, "Procurement / Vendor", "Cek vendor, stok, atau pembelian"),
-            (low_margin_rows, "Estimator / Pricing", "Review pricing dan scope"),
+            (low_margin_rows, "Estimator / Penetapan Harga", "Tinjau harga dan scope"),
         ],
     )
 
-    section_title("Action Board", "teal")
+    section_title("Papan Tindak Lanjut", "teal")
     st.caption(
         "Bagian ini berfungsi sebagai papan tindak lanjut operasional. Nama kelompok dibuat generik agar tetap dapat digunakan lintas fungsi, dan status dapat diperbarui langsung sesuai perkembangan terbaru."
     )
 
     k1, k2, k3, k4, k5 = st.columns(5)
-    k1.markdown(kpi("Total Action Item", str(action_summary["total"]), "Item tindak lanjut aktif di Action Board", "blue"), unsafe_allow_html=True)
+    k1.markdown(kpi("Total Tindak Lanjut", str(action_summary["total"]), "Item tindak lanjut aktif pada papan kerja", "blue"), unsafe_allow_html=True)
     k2.markdown(kpi("Perlu Konfirmasi", str(action_summary["open"]), "Belum dicek atau masih butuh klarifikasi", "yellow"), unsafe_allow_html=True)
     k3.markdown(kpi("Sedang Diproses", str(action_summary["progress"]), "Sudah ada aksi berjalan", "teal"), unsafe_allow_html=True)
     k4.markdown(kpi("Selesai", str(action_summary["done"]), f"Progress selesai {action_summary['completion_pct']:.1f}%", "green"), unsafe_allow_html=True)
     k5.markdown(kpi("Update Terakhir", str(action_summary["latest_update"]), f"{action_summary['waiting']} item menunggu dokumen", "purple"), unsafe_allow_html=True)
 
     tab_fin, tab_acc, tab_proj, tab_proc, tab_mkt = st.tabs(
-        ["Cost & Budget", "Pencatatan", "Eksekusi", "Pembelian", "Pricing"]
+        ["Biaya & Budget", "Pencatatan", "Eksekusi", "Pembelian", "Penetapan Harga"]
     )
 
     with tab_fin:
         fin1, fin2 = st.columns(2)
         fin1.markdown(
             info_box(
-                "Net Budget Gap",
+                "Selisih Budget Bersih",
                 format_idr(metrics["budget_gap"]),
                 "Selisih total budget terhadap actual.",
                 "green" if metrics["budget_gap"] >= 0 else "red",
@@ -3057,7 +2773,7 @@ def render_division_insights(df_all, metrics):
         )
         fin2.markdown(
             info_box(
-                "Unbudgeted Cost",
+                "Biaya di Luar Budget",
                 format_idr(metrics["unplanned_df"]["Ext_Actual"].sum()),
                 "Biaya aktual tanpa budget rinci.",
                 "orange",
@@ -3069,8 +2785,8 @@ def render_division_insights(df_all, metrics):
             "Daftar item yang perlu konfirmasi budget atau biaya tambahan",
             file_name,
             finance_rows,
-            "Cost Control / Finance",
-            "Review budget vs actual",
+            "Kendali Biaya / Finance",
+            "Tinjau budget vs actual",
             height=320,
         )
 
@@ -3108,7 +2824,7 @@ def render_division_insights(df_all, metrics):
         pr1, pr2 = st.columns(2)
         pr1.markdown(
             info_box(
-                "STOP Exposure",
+                "Eksposur STOP",
                 format_idr(metrics["stop_df"]["Ext_Actual"].sum()),
                 "Biaya yang sudah keluar pada item STOP.",
                 "red",
@@ -3117,7 +2833,7 @@ def render_division_insights(df_all, metrics):
         )
         pr2.markdown(
             info_box(
-                "Pending Service Budget",
+                "Budget Jasa Tertahan",
                 format_idr(metrics["pending_service_df"]["Ext_BP"].sum()),
                 "Budget jasa yang belum berubah menjadi actual.",
                 "yellow",
@@ -3129,7 +2845,7 @@ def render_division_insights(df_all, metrics):
             "Daftar item yang perlu ditindaklanjuti oleh tim eksekusi / proyek",
             file_name,
             project_rows,
-            "Project / Site Control",
+            "Proyek / Pengendalian Lapangan",
             "Konfirmasi progres lapangan",
             height=340,
         )
@@ -3168,9 +2884,9 @@ def render_division_insights(df_all, metrics):
         mk1, mk2 = st.columns(2)
         mk1.markdown(
             info_box(
-                "Margin Project",
+                "Margin Proyek",
                 f"{metrics['margin_pct']:.1f}%",
-                "Dipakai sebagai pelajaran pricing project berikutnya.",
+                "Dipakai sebagai pembelajaran penetapan harga untuk proyek berikutnya.",
                 "green" if metrics["margin_pct"] >= 15 else "orange",
             ),
             unsafe_allow_html=True,
@@ -3179,18 +2895,18 @@ def render_division_insights(df_all, metrics):
             info_box(
                 "Catatan Scope",
                 "Masih dari costing",
-                "Baca tab ini sebagai pelajaran pricing dan scope control, bukan market insight penuh.",
+                "Baca tab ini sebagai pembelajaran penetapan harga dan pengendalian scope, bukan analisis pasar penuh.",
                 "blue",
             ),
             unsafe_allow_html=True,
         )
         render_action_editor(
             "pricing",
-            "Daftar item untuk pembelajaran pricing atau review scope berikutnya",
+            "Daftar item untuk pembelajaran penetapan harga atau review scope berikutnya",
             file_name,
             low_margin_rows,
-            "Estimator / Pricing",
-            "Review pricing dan scope",
+            "Estimator / Penetapan Harga",
+            "Tinjau harga dan scope",
             height=320,
         )
 
@@ -3198,12 +2914,16 @@ def render_division_insights(df_all, metrics):
 def render_tab_insight(file_name, df, df_all, metrics):
     insights = build_project_insights(df, metrics)
     dataset_notes = build_dataset_specific_insights(file_name, df, metrics)
-    recommendations = build_action_recommendations()
-    quality_checks, quality_score = build_data_quality_checks(df_all)
-    priority_df = build_priority_table(df)
-    package_meta = build_package_meta(df_all)
+    _ = build_action_recommendations()
 
     section_title("Insight Utama dari Dataset", "purple")
+    st.markdown(
+        alert_box(
+            "Tab ini difokuskan untuk tindak lanjut operasional. Gunakan bagian ini untuk membaca akar isu, pembagian owner, dan agenda follow-up lintas fungsi.",
+            "info",
+        ),
+        unsafe_allow_html=True,
+    )
     cols = st.columns(3)
     for idx, insight in enumerate(insights):
         with cols[idx % 3]:
@@ -3224,65 +2944,14 @@ def render_tab_insight(file_name, df, df_all, metrics):
                     unsafe_allow_html=True,
                 )
 
-    section_title("Aturan Baca Kondisi", "teal")
-    i1, i2, i3 = st.columns(3)
-    i1.markdown(info_box("Material Actual 0", "Cek stok / procurement", "Bisa berarti memakai stok existing atau actual belum tercatat.", "yellow"), unsafe_allow_html=True)
-    i2.markdown(info_box("Jasa Actual 0", "Cek progres / invoice", "Biasanya berarti pekerjaan belum jalan atau invoice belum masuk.", "teal"), unsafe_allow_html=True)
-    i3.markdown(info_box("Budget 0 tapi ada Actual", "Unbudgeted Cost", "Perlu konfirmasi apakah ini biaya tambahan atau salah alokasi.", "orange"), unsafe_allow_html=True)
-
-    section_title("Data Quality Check", "yellow")
-    qc_cols = st.columns(4)
-    qc_cols[0].markdown(info_box("Quality Score", f"{quality_score}/100", "Semakin tinggi nilainya, semakin rapi data untuk dianalisis dan dibawa ke rapat.", "yellow"), unsafe_allow_html=True)
-    qc_cols[1].markdown(info_box("Deskripsi Kosong", str(next((c["value"] for c in quality_checks if c["label"] == "Deskripsi kosong"), 0)), "Baris tanpa deskripsi membuat follow-up item menjadi sulit.", "yellow"), unsafe_allow_html=True)
-    qc_cols[2].markdown(info_box("Actual Ada, UP Nol", str(next((c["value"] for c in quality_checks if c["label"] == "Actual ada, UP nol"), 0)), "Ini biasanya mengarah ke unplanned cost atau biaya internal.", "orange"), unsafe_allow_html=True)
-    qc_cols[3].markdown(info_box("Duplikasi Potensial", str(next((c["value"] for c in quality_checks if c["label"] == "Baris potensial duplikat"), 0)), "Cek item yang terlihat sama agar angka tidak double count.", "red"), unsafe_allow_html=True)
-    with st.expander("Lihat detail data quality"):
-        quality_table = {
-            "Pemeriksaan": [c["label"] for c in quality_checks],
-            "Jumlah": [c["value"] for c in quality_checks],
-            "Status": [c["status"].upper() for c in quality_checks],
-            "Catatan": [c["detail"] for c in quality_checks],
-        }
-        st.dataframe(quality_table, use_container_width=True, hide_index=True)
-
-    section_title("Biaya Tak Direncanakan dan Status STOP", "red")
-    left, right = st.columns(2)
-    with left:
-        unplanned_source = metrics["unplanned_df"].copy()
-        if not unplanned_source.empty:
-            unplanned_source["Kategori_Tampil"] = get_display_category(unplanned_source)
-        unplanned_summary = unplanned_source.groupby("Kategori_Tampil").agg(Item=("Deskripsi", "count"), Actual=("Ext_Actual", "sum")).reset_index() if not unplanned_source.empty else __import__("pandas").DataFrame()
-        if not unplanned_summary.empty:
-            fig_unplanned = go.Figure(
-                go.Bar(
-                    x=unplanned_summary["Actual"] / IDR_M,
-                    y=unplanned_summary["Kategori_Tampil"],
-                    orientation="h",
-                    marker_color="#E67E22",
-                    text=unplanned_summary["Actual"].apply(format_idr),
-                    textposition="outside",
-                    textfont=dict(size=12, color="#1C2833"),
-                    cliponaxis=False,
-                )
-            )
-            fig_unplanned.update_layout(**LAYOUT_BASE, height=340, uniformtext_minsize=11, uniformtext_mode="show", xaxis=dict(**AX, title="Actual (Juta Rupiah)"), yaxis=dict(**AX, title="Kategori"), margin=dict(t=24, b=20, l=10, r=115))
-            st.plotly_chart(fig_unplanned, use_container_width=True)
-    with right:
-        stop_show = metrics["stop_df"][metrics["stop_df"]["Ext_Actual"] > 0].head(15).copy()
-        if not stop_show.empty:
-            stop_show["Label"] = stop_show.apply(
-                lambda row: short_label(format_package_item_label(row, package_meta), row["Kategori"], row["Tipe_Item"], 44),
-                axis=1,
-            )
-            fig_stop = go.Figure()
-            fig_stop.add_bar(x=stop_show["Label"], y=stop_show["Ext_BP"] / IDR_M, name="Budget", marker_color="#AED6F1")
-            fig_stop.add_bar(x=stop_show["Label"], y=stop_show["Ext_Actual"] / IDR_M, name="Actual", marker_color="#E74C3C")
-            fig_stop.update_layout(**LAYOUT_BASE, barmode="group", height=340, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), xaxis={**AX, "tickangle": -20}, legend=LEGEND_STYLE, margin=dict(t=72, b=35, l=10, r=20))
-            st.plotly_chart(fig_stop, use_container_width=True)
-
 
 def render_tab_material_vs_jasa(df):
     type_summary = build_type_summary(df)
+    render_tab_brief(
+        "Perbedaan kontribusi material dan jasa terhadap budget, actual, harga jual, dan margin.",
+        "Ketimpangan antara material dan jasa sering menyamarkan sumber defisit bila keduanya dibaca sebagai satu angka gabungan.",
+        "Gunakan tab ini untuk memutuskan apakah tekanan proyek lebih dominan dari sisi pembelian material atau realisasi jasa.",
+    )
     section_title("Perbandingan Material vs Jasa", "teal")
     st.markdown(
         alert_box(
@@ -3296,6 +2965,7 @@ def render_tab_material_vs_jasa(df):
         bg = "#EBF5FB" if row["Jenis"] == "Material" else "#FEF9E7"
         bd = "#D6EAF8" if row["Jenis"] == "Material" else "#FDEBD0"
         variance = row["Budget_Gap"]
+        up_gap = row.get("UP_Gap", row["Sales"] - row["Actual"])
         if variance > 0:
             variance_status = "Surplus dari Budget"
             variance_color = "#1A7A4A"
@@ -3309,6 +2979,19 @@ def render_tab_material_vs_jasa(df):
             variance_color = "#1A5276"
             variance_note = "Actual sama dengan budget."
 
+        if up_gap > 0:
+            up_status = "Surplus dari UP"
+            up_color = "#1A7A4A"
+            up_note = "Harga jual masih lebih tinggi daripada actual."
+        elif up_gap < 0:
+            up_status = "Defisit dari UP"
+            up_color = "#A93226"
+            up_note = "Actual sudah melebihi extended unit price."
+        else:
+            up_status = "On UP"
+            up_color = "#1A5276"
+            up_note = "Actual sama dengan extended unit price."
+
         st.markdown(
             f"""
             <div style='background:{bg};border:1px solid {bd};border-radius:14px;padding:18px 20px;margin-bottom:12px'>
@@ -3321,11 +3004,17 @@ def render_tab_material_vs_jasa(df):
                     <div style='font-size:20px;font-weight:900;color:{variance_color};margin-top:4px'>{format_idr(abs(variance))}</div>
                     <div style='font-size:12px;color:#5D6D7E;margin-top:4px'>Perhitungan: {format_idr(row["Budget"])} - {format_idr(row["Actual"])} = {"-" if variance < 0 else ""}{format_idr(abs(variance))} | {variance_note}</div>
                 </div>
-                <div style='display:grid;grid-template-columns:repeat(5,1fr);gap:14px'>
+                <div style='margin-bottom:14px;padding:10px 12px;border-radius:10px;background:#FFFFFF;border-left:5px solid {up_color}'>
+                    <div style='font-size:12px;font-weight:900;color:{up_color};text-transform:uppercase;letter-spacing:.4px'>{up_status}</div>
+                    <div style='font-size:20px;font-weight:900;color:{up_color};margin-top:4px'>{format_idr(abs(up_gap))}</div>
+                    <div style='font-size:12px;color:#5D6D7E;margin-top:4px'>Perhitungan: {format_idr(row["Sales"])} - {format_idr(row["Actual"])} = {"-" if up_gap < 0 else ""}{format_idr(abs(up_gap))} | {up_note}</div>
+                </div>
+                <div style='display:grid;grid-template-columns:repeat(6,1fr);gap:14px'>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Budget</div><div style='font-size:17px;font-weight:900;color:#1C2833'>{format_idr(row["Budget"])}</div></div>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Actual</div><div style='font-size:17px;font-weight:900;color:{"#A93226" if row["Utilization"] > 100 else "#1A7A4A"}'>{format_idr(row["Actual"])}</div></div>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Harga Jual</div><div style='font-size:17px;font-weight:900;color:#1C2833'>{format_idr(row["Sales"])}</div></div>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Selisih Budget</div><div style='font-size:17px;font-weight:900;color:{variance_color}'>{format_idr(abs(variance))}</div><div style='font-size:11px;color:{variance_color}'>{variance_status}</div></div>
+                    <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Selisih UP</div><div style='font-size:17px;font-weight:900;color:{up_color}'>{format_idr(abs(up_gap))}</div><div style='font-size:11px;color:{up_color}'>{up_status}</div></div>
                     <div><div style='font-size:11px;font-weight:800;color:#7F8C8D'>Margin</div><div style='font-size:17px;font-weight:900;color:{"#27AE60" if row["Margin_Pct"] >= 0 else "#E74C3C"}'>{row["Margin_Pct"]:.1f}%</div></div>
                 </div>
             </div>
@@ -3333,61 +3022,13 @@ def render_tab_material_vs_jasa(df):
             unsafe_allow_html=True,
         )
 
-    left, right = st.columns(2)
-    with left:
-        section_title("Budget vs Actual vs Harga Jual", "blue")
-        fig_bar = go.Figure()
-        for name, column, color in [
-            ("Budget", "Budget", "#AED6F1"),
-            ("Actual", "Actual", "#1A5276"),
-            ("Harga Jual", "Sales", "#A9DFBF"),
-        ]:
-            fig_bar.add_bar(x=type_summary["Jenis"], y=type_summary[column] / IDR_M, name=name, marker_color=color)
-        fig_bar.update_layout(**LAYOUT_BASE, barmode="group", height=360, uniformtext_minsize=11, uniformtext_mode="show", yaxis=dict(**AX, title="Juta Rupiah"), legend=LEGEND_STYLE, margin=dict(t=72, b=20, l=10, r=20))
-        st.plotly_chart(fig_bar, use_container_width=True)
-    with right:
-        section_title("Margin % dan Utilization %", "orange")
-        fig_mix = make_subplots(specs=[[{"secondary_y": True}]])
-        fig_mix.add_bar(x=type_summary["Jenis"], y=type_summary["Margin_Pct"], name="Margin %", marker_color=["#1A5276", "#B7540A"][: len(type_summary)])
-        fig_mix.add_scatter(x=type_summary["Jenis"], y=type_summary["Utilization"], name="Utilization %", mode="markers+text", marker=dict(size=16, color="#E67E22"), text=type_summary["Utilization"].apply(lambda x: f"{x:.1f}%"), textposition="top center", secondary_y=True)
-        fig_mix.update_layout(**LAYOUT_BASE, height=360, uniformtext_minsize=11, uniformtext_mode="show", legend=LEGEND_STYLE, margin=dict(t=72, b=20, l=10, r=20))
-        fig_mix.update_yaxes(title_text="Margin %", secondary_y=False)
-        fig_mix.update_yaxes(title_text="Utilization %", secondary_y=True)
-        st.plotly_chart(fig_mix, use_container_width=True)
-
-    section_title("Surplus / Defisit Budget per Jenis", "purple")
-    st.markdown(
-        alert_box(
-            "Rumus yang dipakai: Selisih Budget = Budget - Actual. Nilai positif berarti surplus dari budget, sedangkan nilai negatif berarti defisit dari budget.",
-            "info",
-        ),
-        unsafe_allow_html=True,
-    )
-    variance_chart = go.Figure(
-        go.Bar(
-            x=type_summary["Jenis"],
-            y=type_summary["Budget_Gap"] / IDR_M,
-            marker_color=["#27AE60" if x > 0 else "#E74C3C" if x < 0 else "#1A5276" for x in type_summary["Budget_Gap"]],
-            text=type_summary["Budget_Gap"].apply(
-                lambda x: f"{'Surplus' if x > 0 else 'Defisit' if x < 0 else 'On Budget'} | {format_idr(abs(x))}"
-            ),
-            textposition="outside",
-            textfont=dict(size=12, color="#1C2833"),
-            cliponaxis=False,
-        )
-    )
-    variance_chart.add_hline(y=0, line_color="#566573", line_width=1.5, line_dash="dot")
-    variance_chart.update_layout(
-        **LAYOUT_BASE,
-        height=360,
-        yaxis=dict(**AX, title="Selisih Budget (Juta Rupiah)"),
-        xaxis=dict(**AX, title="Jenis"),
-        margin=dict(t=50, b=20, l=10, r=70),
-    )
-    st.plotly_chart(variance_chart, use_container_width=True)
-
 
 def render_tab_po(df, po_data):
+    render_tab_brief(
+        "Keterkaitan costing dengan dokumen PO/SPK, supplier, periode dokumen, dan kelengkapan referensi pembelian.",
+        "Tanpa jejak dokumen, biaya sulit dijelaskan sumbernya dan lebih sulit dibawa ke review finance atau accounting.",
+        "Gunakan tab ini untuk memastikan biaya yang muncul memang punya dokumen pendukung yang cukup dan bisa ditelusuri.",
+    )
     section_title("PO & Dokumen Pendukung", "teal")
     if po_data is None or po_data.empty:
         st.markdown(
@@ -3533,6 +3174,11 @@ def render_tab_po(df, po_data):
 
 def render_tab_lvp(df_all, df_scope):
     lvp_label = get_category_display_name("LVP")
+    render_tab_brief(
+        f"Komposisi paket {lvp_label}, pemisahan baris pembawa nilai dan rincian komponen, serta dampaknya ke pembacaan budget dan actual.",
+        "Paket dapat terbaca ganda bila baris induk dan rincian komponennya dibaca sebagai biaya terpisah.",
+        "Gunakan tab ini untuk memastikan pembacaan paket konsisten dan tidak menimbulkan double count saat presentasi.",
+    )
     section_title(lvp_label, "purple")
     lvp_parent = build_lvp_parent(df_all)
     if lvp_parent.empty:
@@ -3660,48 +3306,51 @@ def render_tab_data(df, df_all, df_fin, file_name, show_scope):
     section_title("Data Lengkap")
     st.markdown(
         alert_box(
-            "Bagian ini menampilkan data proyek yang sudah disesuaikan untuk kebutuhan dashboard. Tabel utama dipakai untuk penelusuran detail item, sedangkan Riwayat Upload dipakai untuk melihat catatan file yang pernah diproses beserta ringkasan nilainya.",
+            "Tab ini disediakan untuk audit detail, penelusuran item, dan kebutuhan export. Pembacaan arah proyek sebaiknya tetap dilakukan dari tab ringkasan dan keputusan manajemen.",
             "info",
         ),
         unsafe_allow_html=True,
     )
-    c1, c2, c3, c4 = st.columns([3, 1, 1, 1])
-    with c1:
-        keyword = st.text_input("Cari item", "", key="search_full")
+    section_title("Kualitas Data", "yellow")
+    render_data_quality_summary(df_all)
+    c1, c2 = st.columns(2)
+
+    if has_package_mode and show_scope:
+        scope_rows = df_all[df_all["Tipe_Item"].astype(str).eq("Komponen Sepaket")].copy()
+        if not scope_rows.empty and not df.empty:
+            current_categories = get_display_category(df).fillna("").astype(str).str.strip()
+            scope_categories = get_display_category(scope_rows).fillna("").astype(str).str.strip()
+            valid_categories = set(current_categories[current_categories.ne("")].tolist())
+            if valid_categories:
+                scope_rows = scope_rows[scope_categories.isin(valid_categories)]
+            else:
+                scope_rows = scope_rows.iloc[0:0]
+            base = pd.concat([df.copy(), scope_rows], sort=False).sort_index(kind="stable")
+        else:
+            base = df.copy()
+    else:
+        base = df.copy()
+
     safe_name = file_name.replace(" ", "_").lower()
-    with c2:
-        st.download_button("Download CSV (filter aktif)", df.to_csv(index=False).encode(), f"{safe_name}_filtered.csv", "text/csv")
-    with c3:
-        st.download_button("Download CSV (semua data)", df_all.to_csv(index=False).encode(), f"{safe_name}_all.csv", "text/csv")
-    with c4:
-        payload = build_share_payload(file_name, df, compute_metrics(df, st.session_state["df_scope"]))
+    base_display = prepare_data_export_frame(base)
+    filtered_excel = build_styled_excel_bytes(base, sheet_name="Filtered Data")
+    all_excel = build_styled_excel_bytes(df_all.copy(), sheet_name="All Data")
+
+    with c1:
         st.download_button(
-            "Download JSON Summary",
-            __import__("json").dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"),
-            f"{safe_name}_summary.json",
-            "application/json",
+            "Download Excel (tampilan saat ini)",
+            filtered_excel,
+            f"{safe_name}_filtered.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    with c2:
+        st.download_button(
+            "Download Excel (semua data)",
+            all_excel,
+            f"{safe_name}_all.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
 
-    base = df_all.copy() if show_scope else df_fin.copy()
-    if keyword:
-        mask = base["Deskripsi"].str.contains(keyword, case=False, na=False)
-        if "Merk" in base.columns:
-            mask = mask | base["Merk"].astype(str).str.contains(keyword, case=False, na=False)
-        base = base[mask]
-
-    if "Kategori_Asli" in base.columns:
-        base = base.copy()
-        base["Kategori"] = get_display_category(base)
-
-    base_display = base.copy()
-    if "Status_Budget_Bersih" in base_display.columns:
-        base_display["Status_Budget"] = base_display["Status_Budget_Bersih"]
-    packaged_scope_mask = (
-        base_display["Is_Scope"].astype(bool)
-        & base_display["Tipe_Item"].astype(str).eq("Komponen Sepaket")
-    ) if {"Is_Scope", "Tipe_Item"}.issubset(base_display.columns) else None
-    if packaged_scope_mask is not None and packaged_scope_mask.any():
-        base_display.loc[packaged_scope_mask, "Status_Budget"] = "Surplus dari Budget"
     st.dataframe(style_table(base_display), use_container_width=True, height=580)
     if has_package_mode:
         st.caption(f"{len(base)} baris ({(~base['Is_Scope']).sum()} item keuangan + {base['Is_Scope'].sum()} komponen sepaket)")
@@ -3751,7 +3400,6 @@ def render_tab_data(df, df_all, df_fin, file_name, show_scope):
         )
         st.dataframe(show_history, use_container_width=True, hide_index=True, height=300)
 
-
 def main():
     set_page()
     inject_css()
@@ -3775,11 +3423,10 @@ def main():
     render_alerts(metrics)
 
     if has_package_mode:
-        tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs(
+        tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
             [
                 "Ringkasan Keuangan",
-                "Management Decision",
-                "Comparison Project",
+                "Keputusan Manajemen",
                 "Insight & Tindak Lanjut",
                 "Material vs Jasa",
                 "PO & Dokumen",
@@ -3793,23 +3440,20 @@ def main():
         with tab2:
             render_tab_management(file_name, df, df_all, df_scope, metrics)
         with tab3:
-            render_tab_comparison(file_name, df, df_scope)
-        with tab4:
             render_tab_insight(file_name, df, df_all, metrics)
-        with tab5:
+        with tab4:
             render_tab_material_vs_jasa(df)
-        with tab6:
+        with tab5:
             render_tab_po(df, po_data)
-        with tab7:
+        with tab6:
             render_tab_lvp(df_all, df_scope)
-        with tab8:
+        with tab7:
             render_tab_data(df, df_all, df_fin, file_name, show_scope)
     else:
-        tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
+        tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
             [
                 "Ringkasan Keuangan",
-                "Management Decision",
-                "Comparison Project",
+                "Keputusan Manajemen",
                 "Insight & Tindak Lanjut",
                 "Material vs Jasa",
                 "PO & Dokumen",
@@ -3822,14 +3466,12 @@ def main():
         with tab2:
             render_tab_management(file_name, df, df_all, df_scope, metrics)
         with tab3:
-            render_tab_comparison(file_name, df, df_scope)
-        with tab4:
             render_tab_insight(file_name, df, df_all, metrics)
-        with tab5:
+        with tab4:
             render_tab_material_vs_jasa(df)
-        with tab6:
+        with tab5:
             render_tab_po(df, po_data)
-        with tab7:
+        with tab6:
             render_tab_data(df, df_all, df_fin, file_name, show_scope)
 
     st.markdown(
