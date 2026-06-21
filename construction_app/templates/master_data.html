@@ -1,0 +1,663 @@
+{% extends 'base.html' %}
+{% block title %}Master Data{% endblock %}
+{% block topbar_title %}Master Data{% endblock %}
+{% block topbar_subtitle %}Manage item, supplier, project, and unit references to keep operational input consistent{% endblock %}
+
+{% block content %}
+<section class="tab-strip">
+  <a class="btn btn-ghost" href="{{ url_for('operations_import') }}"><i class="fa-solid fa-file-import"></i> Import Workbook</a>
+  <button class="tab-pill active" type="button" onclick="switchMasterTab('items', this)">Items</button>
+  <button class="tab-pill" type="button" onclick="switchMasterTab('suppliers', this)">Supplier</button>
+  <button class="tab-pill" type="button" onclick="switchMasterTab('projects', this)">Project</button>
+  <button class="tab-pill" type="button" onclick="switchMasterTab('units', this)">Units</button>
+</section>
+
+<section id="master-items" class="master-section">
+  <div class="section-tools">
+    <input id="items-search" class="input" type="text" placeholder="Search items..." oninput="filterItems()">
+    <button class="btn btn-primary" type="button" onclick="openItemModal()">Add Item</button>
+  </div>
+  <div class="card">
+    <div class="table-shell">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Item Code</th>
+            <th>Name</th>
+            <th>Brand</th>
+            <th>Kategori</th>
+            <th>Unit</th>
+            <th>Supplier</th>
+            <th class="numeric">Minimum Stock</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="items-body"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="master-suppliers" class="master-section hidden">
+  <div class="section-tools">
+    <input id="suppliers-search" class="input" type="text" placeholder="Search suppliers..." oninput="filterSuppliers()">
+    <button class="btn btn-primary" type="button" onclick="openSupplierModal()">Add Supplier</button>
+  </div>
+  <div class="card">
+    <div class="table-shell">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Nama Supplier</th>
+            <th>Contact</th>
+            <th>Address</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="suppliers-body"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="master-projects" class="master-section hidden">
+  <div class="section-tools">
+    <input id="projects-search" class="input" type="text" placeholder="Search projects..." oninput="filterProjects()">
+    <button class="btn btn-primary" type="button" onclick="openProjectModal()">Add Project</button>
+  </div>
+  <div class="card">
+    <div class="table-shell">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Project Code</th>
+            <th>Project Name</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="projects-body"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="master-units" class="master-section hidden">
+  <div class="section-tools">
+    <div class="muted-text">Unit references used by the purchase order and inventory forms.</div>
+    <button class="btn btn-primary" type="button" onclick="openUnitModal()">Add Unit</button>
+  </div>
+  <div class="card">
+    <div class="chip-grid" id="units-body"></div>
+  </div>
+</section>
+
+<div class="modal-backdrop hidden" id="item-modal">
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h3 id="item-modal-title">Add Item</h3>
+      <button class="icon-btn" type="button" onclick="closeItemModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="modal-body">
+      <input id="item-id" type="hidden">
+      <div class="form-grid two">
+        <label class="field"><span>Item Code</span><input id="item-code" class="input" type="text"></label>
+        <label class="field"><span>Item Name</span><input id="item-name" class="input" type="text"></label>
+        <label class="field"><span>Brand</span><input id="item-brand" class="input" type="text"></label>
+        <label class="field"><span>Category</span><input id="item-category" class="input" type="text"></label>
+        <label class="field"><span>Unit</span><select id="item-unit" class="input"></select></label>
+        <label class="field"><span>Preferred Supplier</span><select id="item-supplier" class="input"></select></label>
+        <label class="field"><span>Minimum Stock</span><input id="item-minimum-stock" class="input" type="number" step="any"></label>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" type="button" onclick="closeItemModal()">Cancel</button>
+      <button class="btn btn-primary" type="button" onclick="saveItem()">Save Item</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop hidden" id="supplier-modal">
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h3 id="supplier-modal-title">Add Supplier</h3>
+      <button class="icon-btn" type="button" onclick="closeSupplierModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="modal-body">
+      <input id="supplier-id" type="hidden">
+      <div class="form-grid one">
+        <label class="field"><span>Supplier Name</span><input id="supplier-name" class="input" type="text"></label>
+        <label class="field"><span>Contact</span><input id="supplier-contact" class="input" type="text"></label>
+        <label class="field"><span>Address</span><textarea id="supplier-address" class="input textarea"></textarea></label>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" type="button" onclick="closeSupplierModal()">Cancel</button>
+      <button class="btn btn-primary" type="button" onclick="saveSupplier()">Save Supplier</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop hidden" id="project-modal">
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h3 id="project-modal-title">Tambah Project</h3>
+      <button class="icon-btn" type="button" onclick="closeProjectModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="modal-body">
+      <input id="project-id" type="hidden">
+      <div class="form-grid two">
+        <label class="field"><span>Kode Project</span><input id="project-code" class="input" type="text"></label>
+        <label class="field"><span>Nama Project</span><input id="project-name" class="input" type="text"></label>
+        <label class="field"><span>Status</span>
+          <select id="project-status" class="input">
+            <option value="Active">Active</option>
+            <option value="On Hold">On Hold</option>
+            <option value="Completed">Completed</option>
+            <option value="Cancelled">Cancelled</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" type="button" onclick="closeProjectModal()">Batal</button>
+      <button class="btn btn-primary" type="button" onclick="saveProject()">Simpan Project</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop hidden" id="unit-modal">
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h3>Tambah Satuan</h3>
+      <button class="icon-btn" type="button" onclick="closeUnitModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="modal-body">
+      <label class="field"><span>Nama Satuan</span><input id="unit-name" class="input" type="text"></label>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" type="button" onclick="closeUnitModal()">Batal</button>
+      <button class="btn btn-primary" type="button" onclick="saveUnit()">Simpan Satuan</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let items = [];
+let suppliers = [];
+let projects = [];
+let units = [];
+let itemSuppliers = [];
+let editingItemId = null;
+let editingSupplierId = null;
+let editingProjectId = null;
+
+function renderItemSupplierOptions(selectedValue = "") {
+  return [`<option value="">Select supplier</option>`]
+    .concat(itemSuppliers.map(name => `<option value="${escapeHtml(name)}" ${name === (selectedValue || "") ? "selected" : ""}>${escapeHtml(name)}</option>`))
+    .join("");
+}
+
+function syncItemSupplierOptions(selectedValue = "") {
+  document.getElementById("item-supplier").innerHTML = renderItemSupplierOptions(selectedValue);
+}
+
+function switchMasterTab(key, button) {
+  document.querySelectorAll(".master-section").forEach(section => section.classList.add("hidden"));
+  document.querySelectorAll(".tab-pill").forEach(tab => tab.classList.remove("active"));
+  document.getElementById(`master-${key}`).classList.remove("hidden");
+  button.classList.add("active");
+}
+
+async function loadItems() {
+  const response = await fetch("/api/master/items");
+  const payload = await response.json();
+  items = payload.data || [];
+  units = payload.units || [];
+  itemSuppliers = (payload.suppliers || []).map(row => row.name).filter(Boolean);
+  document.getElementById("item-unit").innerHTML =
+    `<option value="">Select unit</option>` +
+    units.map(unit => `<option value="${escapeHtml(unit)}">${escapeHtml(unit)}</option>`).join("");
+  syncItemSupplierOptions();
+  renderItems(items);
+}
+
+function renderItems(rows) {
+  document.getElementById("items-body").innerHTML = rows.length
+    ? rows.map(row => `
+        ${editingItemId === row.id ? `
+          <tr class="row-editing" data-item-id="${row.id}">
+            <td><input class="inline-control compact mono" data-field="item_code" value="${escapeHtml(row.item_code || "")}"></td>
+            <td><input class="inline-control compact" data-field="item_name" value="${escapeHtml(row.item_name || "")}"></td>
+            <td><input class="inline-control compact" data-field="brand" value="${escapeHtml(row.brand || "")}"></td>
+            <td><input class="inline-control compact" data-field="category" value="${escapeHtml(row.category || "")}"></td>
+            <td><select class="inline-control compact" data-field="unit_name">${units.map(unit => `<option value="${escapeHtml(unit)}" ${unit === (row.unit_name || "") ? "selected" : ""}>${escapeHtml(unit)}</option>`).join("")}</select></td>
+            <td><select class="inline-control compact" data-field="preferred_supplier">${renderItemSupplierOptions(row.preferred_supplier || "")}</select></td>
+            <td class="numeric"><input class="inline-control compact" data-field="minimum_stock" type="number" step="any" value="${escapeHtml(row.minimum_stock || 0)}"></td>
+            <td class="inline-actions">
+              <button class="icon-btn" type="button" onclick='saveInlineItem(${row.id})'><i class="fa-solid fa-check"></i></button>
+              <button class="icon-btn" type="button" onclick='cancelInlineItem()'><i class="fa-solid fa-xmark"></i></button>
+            </td>
+        </tr>` : `
+          <tr data-item-id="${row.id}">
+            <td class="mono">${escapeHtml(row.item_code || "-")}</td>
+            <td>${escapeHtml(row.item_name || "-")}</td>
+            <td>${escapeHtml(row.brand || "-")}</td>
+            <td>${escapeHtml(row.category || "-")}</td>
+            <td>${escapeHtml(row.unit_name || "-")}</td>
+            <td>${escapeHtml(row.preferred_supplier || "-")}</td>
+            <td class="numeric">${numberFormat(row.minimum_stock, 2)}</td>
+            <td class="action-cell">
+              <button class="icon-btn" type="button" onclick='startInlineItem(${row.id})'><i class="fa-solid fa-pen-to-square"></i></button>
+              <button class="icon-btn danger" type="button" onclick='removeItem(${row.id})'><i class="fa-solid fa-trash"></i></button>
+            </td>
+          </tr>`}
+        `).join("")
+    : `<tr><td colspan="8" class="empty-cell">No items available.</td></tr>`;
+}
+
+function filterItems() {
+  const keyword = document.getElementById("items-search").value.toLowerCase();
+  const filtered = items.filter(row => [row.item_code, row.item_name, row.brand, row.category, row.preferred_supplier].some(value => String(value || "").toLowerCase().includes(keyword)));
+  renderItems(filtered);
+}
+
+function openItemModal() {
+  document.getElementById("item-id").value = "";
+  ["item-code", "item-name", "item-brand", "item-category", "item-minimum-stock"].forEach(id => document.getElementById(id).value = "");
+  syncItemSupplierOptions();
+  document.getElementById("item-unit").value = "";
+  document.getElementById("item-supplier").value = "";
+  document.getElementById("item-modal-title").textContent = "Add Item";
+  document.getElementById("item-modal").classList.remove("hidden");
+}
+
+function closeItemModal() {
+  document.getElementById("item-modal").classList.add("hidden");
+}
+
+function startInlineItem(id) {
+  editingItemId = id;
+  renderItems(items);
+}
+
+function cancelInlineItem() {
+  editingItemId = null;
+  renderItems(items);
+}
+
+async function saveInlineItem(id) {
+  const tr = document.querySelector(`tr[data-item-id="${id}"]`);
+  if (!tr) return;
+    const payload = {
+      item_code: tr.querySelector('[data-field="item_code"]').value.trim(),
+      item_name: tr.querySelector('[data-field="item_name"]').value.trim(),
+      brand: tr.querySelector('[data-field="brand"]').value,
+      category: tr.querySelector('[data-field="category"]').value,
+      unit_name: tr.querySelector('[data-field="unit_name"]').value,
+      preferred_supplier: tr.querySelector('[data-field="preferred_supplier"]').value,
+      minimum_stock: parseFloat(tr.querySelector('[data-field="minimum_stock"]').value || 0),
+      id,
+    };
+  if (!payload.item_code || !payload.item_name) {
+    toast("Item code and item name are required.", "error");
+    return;
+  }
+  await fetch("/api/master/items", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  editingItemId = null;
+  toast("Item updated.");
+  loadItems();
+}
+
+async function saveItem() {
+  const id = document.getElementById("item-id").value;
+  const payload = {
+    item_code: document.getElementById("item-code").value.trim(),
+    item_name: document.getElementById("item-name").value.trim(),
+    brand: document.getElementById("item-brand").value,
+    category: document.getElementById("item-category").value,
+    unit_name: document.getElementById("item-unit").value,
+    preferred_supplier: document.getElementById("item-supplier").value,
+    minimum_stock: parseFloat(document.getElementById("item-minimum-stock").value || 0),
+    id,
+  };
+  if (!payload.item_code || !payload.item_name) {
+    toast("Item code and item name are required.", "error");
+    return;
+  }
+  await fetch("/api/master/items", {
+    method: id ? "PUT" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  toast("Item saved successfully.");
+  closeItemModal();
+  loadItems();
+}
+
+function removeItem(id) {
+  openConfirm(async () => {
+    await fetch("/api/master/items", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    toast("Item deleted.");
+    loadItems();
+  });
+}
+
+async function loadSuppliers() {
+  const response = await fetch("/api/master/suppliers");
+  const payload = await response.json();
+  suppliers = payload.data || [];
+  itemSuppliers = suppliers.map(row => row.name).filter(Boolean);
+  syncItemSupplierOptions(document.getElementById("item-supplier").value || "");
+  renderSuppliers(suppliers);
+}
+
+function renderSuppliers(rows) {
+  document.getElementById("suppliers-body").innerHTML = rows.length
+    ? rows.map(row => `
+        ${editingSupplierId === row.id ? `
+        <tr class="row-editing" data-supplier-id="${row.id}">
+          <td><input class="inline-control compact" data-field="name" value="${escapeHtml(row.name || "")}"></td>
+          <td><input class="inline-control compact" data-field="contact" value="${escapeHtml(row.contact || "")}"></td>
+          <td><input class="inline-control" data-field="address" value="${escapeHtml(row.address || "")}"></td>
+          <td class="inline-actions">
+            <button class="icon-btn" type="button" onclick='saveInlineSupplier(${row.id})'><i class="fa-solid fa-check"></i></button>
+            <button class="icon-btn" type="button" onclick='cancelInlineSupplier()'><i class="fa-solid fa-xmark"></i></button>
+          </td>
+        </tr>` : `
+        <tr data-supplier-id="${row.id}">
+          <td>${escapeHtml(row.name || "-")}</td>
+          <td>${escapeHtml(row.contact || "-")}</td>
+          <td>${escapeHtml(row.address || "-")}</td>
+          <td class="action-cell">
+            <button class="icon-btn" type="button" onclick='startInlineSupplier(${row.id})'><i class="fa-solid fa-pen-to-square"></i></button>
+            <button class="icon-btn danger" type="button" onclick='removeSupplier(${row.id})'><i class="fa-solid fa-trash"></i></button>
+          </td>
+        </tr>`}
+      `).join("")
+    : `<tr><td colspan="4" class="empty-cell">No suppliers available.</td></tr>`;
+}
+
+function filterSuppliers() {
+  const keyword = document.getElementById("suppliers-search").value.toLowerCase();
+  const filtered = suppliers.filter(row => [row.name, row.contact, row.address].some(value => String(value || "").toLowerCase().includes(keyword)));
+  renderSuppliers(filtered);
+}
+
+function openSupplierModal() {
+  document.getElementById("supplier-id").value = "";
+  ["supplier-name", "supplier-contact", "supplier-address"].forEach(id => document.getElementById(id).value = "");
+  document.getElementById("supplier-modal-title").textContent = "Add Supplier";
+  document.getElementById("supplier-modal").classList.remove("hidden");
+}
+
+function closeSupplierModal() {
+  document.getElementById("supplier-modal").classList.add("hidden");
+}
+
+function startInlineSupplier(id) {
+  editingSupplierId = id;
+  renderSuppliers(suppliers);
+}
+
+function cancelInlineSupplier() {
+  editingSupplierId = null;
+  renderSuppliers(suppliers);
+}
+
+async function saveInlineSupplier(id) {
+  const tr = document.querySelector(`tr[data-supplier-id="${id}"]`);
+  if (!tr) return;
+  const payload = {
+    name: tr.querySelector('[data-field="name"]').value.trim(),
+    contact: tr.querySelector('[data-field="contact"]').value,
+    address: tr.querySelector('[data-field="address"]').value,
+    id,
+  };
+  if (!payload.name) {
+    toast("Supplier name is required.", "error");
+    return;
+  }
+  await fetch("/api/master/suppliers", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  editingSupplierId = null;
+  toast("Supplier updated.");
+  loadSuppliers();
+}
+
+async function saveSupplier() {
+  const id = document.getElementById("supplier-id").value;
+  const payload = {
+    name: document.getElementById("supplier-name").value.trim(),
+    contact: document.getElementById("supplier-contact").value,
+    address: document.getElementById("supplier-address").value,
+    id,
+  };
+  if (!payload.name) {
+    toast("Supplier name is required.", "error");
+    return;
+  }
+  await fetch("/api/master/suppliers", {
+    method: id ? "PUT" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  toast("Supplier saved successfully.");
+  closeSupplierModal();
+  loadSuppliers();
+}
+
+function removeSupplier(id) {
+  openConfirm(async () => {
+    await fetch("/api/master/suppliers", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    toast("Supplier deleted.");
+    loadSuppliers();
+  });
+}
+
+async function loadProjects() {
+  const response = await fetch("/api/master/projects");
+  const payload = await response.json();
+  projects = payload.data || [];
+  renderProjects(projects);
+}
+
+function renderProjects(rows) {
+  document.getElementById("projects-body").innerHTML = rows.length
+    ? rows.map(row => `
+        ${editingProjectId === row.id ? `
+        <tr class="row-editing" data-project-id="${row.id}">
+          <td><input class="inline-control compact mono" data-field="project_code" value="${escapeHtml(row.project_code || "")}"></td>
+          <td><input class="inline-control compact" data-field="project_name" value="${escapeHtml(row.project_name || "")}"></td>
+          <td><select class="inline-control compact" data-field="status">${["Active","On Hold","Completed","Cancelled"].map(status => `<option value="${status}" ${status === (row.status || "") ? "selected" : ""}>${status}</option>`).join("")}</select></td>
+          <td class="inline-actions">
+            <button class="icon-btn" type="button" onclick='saveInlineProject(${row.id})'><i class="fa-solid fa-check"></i></button>
+            <button class="icon-btn" type="button" onclick='cancelInlineProject()'><i class="fa-solid fa-xmark"></i></button>
+          </td>
+        </tr>` : `
+        <tr data-project-id="${row.id}">
+          <td class="mono">${escapeHtml(row.project_code || "-")}</td>
+          <td>${escapeHtml(row.project_name || "-")}</td>
+          <td>${statusBadge(row.status)}</td>
+          <td class="action-cell">
+            <button class="icon-btn" type="button" onclick='startInlineProject(${row.id})'><i class="fa-solid fa-pen-to-square"></i></button>
+            <button class="icon-btn danger" type="button" onclick='removeProject(${row.id})'><i class="fa-solid fa-trash"></i></button>
+          </td>
+        </tr>`}
+      `).join("")
+    : `<tr><td colspan="4" class="empty-cell">No projects available.</td></tr>`;
+}
+
+function filterProjects() {
+  const keyword = document.getElementById("projects-search").value.toLowerCase();
+  const filtered = projects.filter(row => [row.project_code, row.project_name, row.status].some(value => String(value || "").toLowerCase().includes(keyword)));
+  renderProjects(filtered);
+}
+
+function openProjectModal() {
+  document.getElementById("project-id").value = "";
+  ["project-code", "project-name"].forEach(id => document.getElementById(id).value = "");
+  document.getElementById("project-status").value = "Active";
+  document.getElementById("project-modal-title").textContent = "Add Project";
+  document.getElementById("project-modal").classList.remove("hidden");
+}
+
+function closeProjectModal() {
+  document.getElementById("project-modal").classList.add("hidden");
+}
+
+function startInlineProject(id) {
+  editingProjectId = id;
+  renderProjects(projects);
+}
+
+function cancelInlineProject() {
+  editingProjectId = null;
+  renderProjects(projects);
+}
+
+async function saveInlineProject(id) {
+  const tr = document.querySelector(`tr[data-project-id="${id}"]`);
+  if (!tr) return;
+  const payload = {
+    project_code: tr.querySelector('[data-field="project_code"]').value.trim(),
+    project_name: tr.querySelector('[data-field="project_name"]').value.trim(),
+    status: tr.querySelector('[data-field="status"]').value,
+    id,
+  };
+  if (!payload.project_code || !payload.project_name) {
+    toast("Project code and project name are required.", "error");
+    return;
+  }
+  await fetch("/api/master/projects", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  editingProjectId = null;
+  toast("Project updated.");
+  loadProjects();
+}
+
+async function saveProject() {
+  const id = document.getElementById("project-id").value;
+  const payload = {
+    project_code: document.getElementById("project-code").value.trim(),
+    project_name: document.getElementById("project-name").value.trim(),
+    status: document.getElementById("project-status").value,
+    id,
+  };
+  if (!payload.project_code || !payload.project_name) {
+    toast("Project code and project name are required.", "error");
+    return;
+  }
+  await fetch("/api/master/projects", {
+    method: id ? "PUT" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  toast("Project saved successfully.");
+  closeProjectModal();
+  loadProjects();
+}
+
+function removeProject(id) {
+  openConfirm(async () => {
+    await fetch("/api/master/projects", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    toast("Project deleted.");
+    loadProjects();
+  });
+}
+
+async function loadUnits() {
+  const response = await fetch("/api/master/units");
+  const payload = await response.json();
+  units = payload.data || [];
+  document.getElementById("units-body").innerHTML = units.length
+    ? units.map(row => `
+        <div class="unit-chip">
+          <span>${escapeHtml(row.unit_name)}</span>
+          <button type="button" onclick='removeUnit(${row.id})'><i class="fa-solid fa-xmark"></i></button>
+        </div>
+      `).join("")
+    : `<div class="empty-inline">No units available.</div>`;
+}
+
+function openUnitModal() {
+  document.getElementById("unit-name").value = "";
+  document.getElementById("unit-modal").classList.remove("hidden");
+}
+
+function closeUnitModal() {
+  document.getElementById("unit-modal").classList.add("hidden");
+}
+
+async function saveUnit() {
+  const unitName = document.getElementById("unit-name").value.trim();
+  if (!unitName) {
+    toast("Unit name is required.", "error");
+    return;
+  }
+  await fetch("/api/master/units", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ unit_name: unitName }),
+  });
+  toast("Unit saved successfully.");
+  closeUnitModal();
+  loadUnits();
+  loadItems();
+}
+
+function removeUnit(id) {
+  openConfirm(async () => {
+    await fetch("/api/master/units", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    toast("Unit deleted.");
+    loadUnits();
+    loadItems();
+  });
+}
+
+loadItems();
+loadSuppliers();
+loadProjects();
+loadUnits();
+window.pageRefreshHandler = async () => {
+  await loadItems();
+  await loadSuppliers();
+  await loadProjects();
+  await loadUnits();
+};
+registerRealtimePage(["items", "suppliers", "projects", "units"], async () => {
+  await loadItems();
+  await loadSuppliers();
+  await loadProjects();
+  await loadUnits();
+}, 8000);
+</script>
+{% endblock %}

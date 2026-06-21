@@ -1,0 +1,316 @@
+{% extends 'base.html' %}
+{% block title %}Stock Summary{% endblock %}
+{% block topbar_title %}Stock Summary{% endblock %}
+{% block topbar_subtitle %}Real-time stock balance summary calculated from perpetual inventory transaction history{% endblock %}
+
+{% block content %}
+<section class="card project-browser-panel">
+  <div class="card-head">
+    <div>
+      <h2>Project Stock Explorer</h2>
+      <p>Select a project to review relevant physical stock and material usage for that project.</p>
+    </div>
+  </div>
+  <div id="stock-project-browser" class="project-browser-grid"></div>
+</section>
+
+<section class="toolbar">
+  <div class="filter-row">
+    <input id="stock-search" class="input" type="text" placeholder="Search item, category, or supplier..." oninput="debouncedLoadSummary()">
+    <select id="stock-status" class="input" onchange="loadSummary()">
+      <option value="all">All status</option>
+      <option value="low">Below minimum</option>
+      <option value="ok">Stock available</option>
+    </select>
+    <select id="stock-project" class="input" onchange="handleStockProjectChange(this.value)"><option value="all">All projects</option></select>
+    <select id="stock-location" class="input" onchange="loadSummary()"><option value="all">All warehouses</option></select>
+    <button class="btn btn-ghost" type="button" onclick="resetSummaryFilters()">Reset Filters</button>
+  </div>
+  <div class="toolbar-actions">
+    <a class="btn btn-ghost" href="{{ url_for('operations_import') }}"><i class="fa-solid fa-file-import"></i> Import Workbook</a>
+    <button class="btn btn-ghost" type="button" onclick="downloadSummary()"><i class="fa-solid fa-file-excel"></i> Download Excel</button>
+  </div>
+</section>
+
+<div class="stats-grid compact">
+  <article class="mini-stat accent-blue">
+    <div class="mini-label">Total SKU</div>
+    <div class="mini-value" id="summary-total-sku">0</div>
+  </article>
+  <article class="mini-stat success">
+    <div class="mini-label">Stock Available</div>
+    <div class="mini-value" id="summary-stock-ok">0</div>
+  </article>
+  <article class="mini-stat danger">
+    <div class="mini-label">Below Minimum</div>
+    <div class="mini-value" id="summary-stock-low">0</div>
+  </article>
+</div>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+        <h2>Current Stock Balance</h2>
+        <p id="summary-record-count">0 items</p>
+    </div>
+  </div>
+  <div class="table-shell">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th onclick="sortClientTable('item_code')">Item Code <span class="sort-icon">&harr;</span></th>
+          <th onclick="sortClientTable('item_name')">Item Name <span class="sort-icon">&harr;</span></th>
+          <th>Brand</th>
+          <th>Kategori</th>
+          <th>Supplier</th>
+          <th>Warehouse</th>
+          <th class="numeric" onclick="sortClientTable('total_in')">Total IN <span class="sort-icon">&harr;</span></th>
+          <th class="numeric" onclick="sortClientTable('total_out')">Total OUT <span class="sort-icon">&harr;</span></th>
+          <th class="numeric" onclick="sortClientTable('stock_balance')">Stock Balance <span class="sort-icon">&harr;</span></th>
+          <th class="numeric" onclick="sortClientTable('minimum_stock')">Minimum Level <span class="sort-icon">&harr;</span></th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="summary-table-body"></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="toolbar compact-toolbar">
+  <div class="filter-row">
+    <input id="usage-search" class="input" type="text" placeholder="Search project material usage..." oninput="debouncedLoadUsage()">
+    <select id="usage-project" class="input" onchange="handleStockProjectChange(this.value)"><option value="all">All projects</option></select>
+    <button class="btn btn-ghost" type="button" onclick="resetUsageFilters()">Reset Filters</button>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+        <h2>Project Material Usage</h2>
+        <p>Project consumption is derived from OUT and RETURN transactions and is tracked separately from physical warehouse stock.</p>
+    </div>
+  </div>
+  <div class="table-shell">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Project</th>
+          <th>Item Code</th>
+          <th>Item Name</th>
+          <th>Warehouse</th>
+          <th class="numeric">OUT</th>
+          <th class="numeric">Return</th>
+          <th class="numeric">Net Usage</th>
+        </tr>
+      </thead>
+      <tbody id="usage-table-body"></tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let summaryRows = [];
+let summarySearchTimer = null;
+let usageRows = [];
+let usageSearchTimer = null;
+let clientSort = { column: null, order: "asc" };
+let stockProjects = [];
+let stockActiveProject = getQueryParam("project", "all");
+
+function summaryQueryParams() {
+  return new URLSearchParams({
+    search: document.getElementById("stock-search").value,
+    status: document.getElementById("stock-status").value,
+    project: stockActiveProject,
+    location: document.getElementById("stock-location").value,
+  });
+}
+
+function usageQueryParams() {
+  return new URLSearchParams({
+    search: document.getElementById("usage-search").value,
+    project: stockActiveProject,
+  });
+}
+
+function debouncedLoadSummary() {
+  clearTimeout(summarySearchTimer);
+  summarySearchTimer = setTimeout(loadSummary, 250);
+}
+
+function resetSummaryFilters() {
+  document.getElementById("stock-search").value = "";
+  document.getElementById("stock-status").value = "all";
+  stockActiveProject = "all";
+  setQueryParam("project", "all");
+  syncSelectValue("stock-project", "all");
+  syncSelectValue("usage-project", "all");
+  document.getElementById("stock-location").value = "all";
+  loadSummary();
+  loadUsage();
+}
+
+function debouncedLoadUsage() {
+  clearTimeout(usageSearchTimer);
+  usageSearchTimer = setTimeout(loadUsage, 250);
+}
+
+function resetUsageFilters() {
+  document.getElementById("usage-search").value = "";
+  stockActiveProject = "all";
+  setQueryParam("project", "all");
+  syncSelectValue("stock-project", "all");
+  syncSelectValue("usage-project", "all");
+  loadSummary();
+  loadUsage();
+}
+
+function populateStockProjectOptions() {
+  const projectOptions = [`<option value="all">All projects</option>`]
+    .concat(stockProjects.map(project => `<option value="${escapeHtml(project.project_code)}">${escapeHtml(project.project_code)} - ${escapeHtml(project.project_name)}</option>`));
+  document.getElementById("stock-project").innerHTML = projectOptions.join("");
+  document.getElementById("usage-project").innerHTML = projectOptions.join("");
+  syncSelectValue("stock-project", stockActiveProject);
+  syncSelectValue("usage-project", stockActiveProject);
+}
+
+function renderStockProjectExplorer() {
+  renderProjectExplorer(
+    "stock-project-browser",
+    stockProjects,
+    stockActiveProject,
+    handleStockProjectChange,
+    {
+      allLabel: "All Projects",
+      emptyMessage: "No projects are currently available in the stock module.",
+      countMap: stockActiveProject === "all" ? countByProject(usageRows) : {},
+      countSuffix: "usage items",
+    }
+  );
+}
+
+function handleStockProjectChange(projectCode) {
+  stockActiveProject = projectCode || "all";
+  setQueryParam("project", stockActiveProject);
+  syncSelectValue("stock-project", stockActiveProject);
+  syncSelectValue("usage-project", stockActiveProject);
+  loadSummary();
+  loadUsage();
+}
+
+function renderSummaryStats(rows) {
+  const low = rows.filter(row => row.low_stock).length;
+  document.getElementById("summary-total-sku").textContent = rows.length;
+  document.getElementById("summary-stock-ok").textContent = rows.length - low;
+  document.getElementById("summary-stock-low").textContent = low;
+}
+
+function renderSummaryTable(rows) {
+  const tbody = document.getElementById("summary-table-body");
+  document.getElementById("summary-record-count").textContent = `${rows.length} items`;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">No stock balance is available yet. Record an IN transaction first or import an operational workbook.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map(row => `
+    <tr class="${row.low_stock ? "row-alert" : ""}">
+      <td class="mono">${escapeHtml(row.item_code || "-")}</td>
+      <td>${escapeHtml(row.item_name || "-")}</td>
+      <td>${escapeHtml(row.brand || "-")}</td>
+      <td>${escapeHtml(row.category || "-")}</td>
+      <td>${escapeHtml(row.supplier_name || "-")}</td>
+      <td>${escapeHtml(row.warehouse_location || "-")}</td>
+      <td class="numeric text-success">${numberFormat(row.total_in, 2)}</td>
+      <td class="numeric text-danger">${numberFormat(row.total_out, 2)}</td>
+      <td class="numeric">${numberFormat(row.stock_balance, 2)}</td>
+      <td class="numeric">${numberFormat(row.minimum_stock, 2)}</td>
+      <td><span class="stock-indicator ${row.low_stock ? "low" : "ok"}">${row.low_stock ? "Below Minimum" : "Stock OK"}</span></td>
+    </tr>
+  `).join("");
+}
+
+function sortClientTable(column) {
+  if (clientSort.column === column) {
+    clientSort.order = clientSort.order === "asc" ? "desc" : "asc";
+  } else {
+    clientSort.column = column;
+    clientSort.order = "asc";
+  }
+  const sorted = [...summaryRows].sort((a, b) => {
+    const av = a[column] ?? "";
+    const bv = b[column] ?? "";
+    if (typeof av === "number" || typeof bv === "number") {
+      return clientSort.order === "asc" ? Number(av) - Number(bv) : Number(bv) - Number(av);
+    }
+    return clientSort.order === "asc"
+      ? String(av).localeCompare(String(bv))
+      : String(bv).localeCompare(String(av));
+  });
+  renderSummaryTable(sorted);
+}
+
+function renderUsageTable(rows) {
+  const tbody = document.getElementById("usage-table-body");
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No project material usage is available yet. This section will appear after OUT or RETURN transactions are recorded.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map(row => `
+    <tr>
+      <td><strong>${escapeHtml(row.project_name || row.project_code || "-")}</strong><div class="muted-text mono">${escapeHtml(row.project_code || "-")}</div></td>
+      <td class="mono">${escapeHtml(row.item_code || "-")}</td>
+      <td>${escapeHtml(row.item_name || "-")}</td>
+      <td>${escapeHtml(row.warehouse_location || "-")}</td>
+      <td class="numeric text-danger">${numberFormat(row.total_out, 2)}</td>
+      <td class="numeric text-success">${numberFormat(row.total_return, 2)}</td>
+      <td class="numeric">${numberFormat(row.net_usage, 2)}</td>
+    </tr>
+  `).join("");
+}
+
+async function loadSummary() {
+  const response = await fetch(`/api/stock-summary?${summaryQueryParams().toString()}`);
+  const payload = await response.json();
+  summaryRows = payload.data || [];
+  stockProjects = payload.projects || stockProjects;
+  populateStockProjectOptions();
+  renderStockProjectExplorer();
+
+  const locationSelect = document.getElementById("stock-location");
+  const currentLocation = locationSelect.value || "all";
+  locationSelect.innerHTML = `<option value="all">All warehouses</option>` + (payload.locations || []).map(loc => `<option value="${escapeHtml(loc)}">${escapeHtml(loc)}</option>`).join("");
+  syncSelectValue("stock-location", currentLocation);
+
+  renderSummaryStats(summaryRows);
+  renderSummaryTable(summaryRows);
+}
+
+async function loadUsage() {
+  const response = await fetch(`/api/project-usage?${usageQueryParams().toString()}`);
+  const payload = await response.json();
+  usageRows = payload.data || [];
+  stockProjects = payload.projects || stockProjects;
+  populateStockProjectOptions();
+  renderStockProjectExplorer();
+  renderUsageTable(usageRows);
+}
+
+function downloadSummary() {
+  window.location = `/api/download/stock-summary?${summaryQueryParams().toString()}`;
+}
+
+loadSummary();
+loadUsage();
+window.pageRefreshHandler = async () => {
+  await loadSummary();
+  await loadUsage();
+};
+registerRealtimePage(["stock_transactions", "items", "projects"], async () => {
+  await loadSummary();
+  await loadUsage();
+}, 8000);
+</script>
+{% endblock %}
